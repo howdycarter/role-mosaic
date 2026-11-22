@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { ApplicationStore, approveResume, configureStandingAuthorization, digest,
   prepareApplications, runApplications } from '../src/applications.js';
 import { seedQuality } from './helpers/quality-fixture.js';
+import {configureApplicationBatch,cancelApplicationBatch} from '../src/application-batch.js';
+import {runFiniteApplicationBatch} from '../src/application-batch-runner.js';
 
 const before = '2026-11-10T05:59:59.000Z';
 const after = '2026-11-10T06:00:01.000Z';
@@ -45,8 +47,70 @@ async function midnightFixture(t) {
   const plan = await prepareApplications({ home, adapter, now });
   assert.equal(plan.packets.length, 1, JSON.stringify(plan.held));
   const run = async (resumeAttemptId, shouldContinue) => (await runApplications({ home, adapter, now, resumeAttemptId, shouldContinue }))[0];
-  return { clock, store, run, adapter, dispatches };
+  return { clock, store, run, adapter, dispatches, home, job };
 }
+
+async function authorizeBatch(f,extra={}){
+ const job={id:f.job.id,url:f.job.url,track:'product'};
+ return configureApplicationBatch({home:f.home,jobs:[job],confirm:'apply-once-to-exact-shortlist-without-daily-count',
+  evidence:'Synthetic authorization for this single role with the explicit count exception.',...extra});
+}
+
+test('finite shortlist dispatches its exact role once beyond the daily count without changing the ordinary policy',async t=>{
+ const f=await midnightFixture(t),policy=await f.store.read('application-policy.json');
+ // Fill the ordinary daily capacity with an unrelated real-shaped synthetic ledger entry.
+ await f.store.write('application-ledger.json',[{id:'other',postingKey:'greenhouse:777',status:'submitted',day:'2026-11-09',finalActionAt:before}]);
+ assert.equal((await f.run()).status,'daily_limit');
+ const {id}=await authorizeBatch(f),batch={id,jobId:f.job.id};
+ const plan=await prepareApplications({home:f.home,jobIds:[f.job.id],batch,adapter:f.adapter,now:()=>new Date(before)});
+ assert.equal(plan.packets.length,1);
+ assert.deepEqual(await runApplications({home:f.home,adapter:f.adapter,packetIds:[plan.packets[0].id]}),[]);
+ await assert.rejects(prepareApplications({home:f.home,batch,jobIds:['other'],adapter:f.adapter}),/one exact/);
+ const first=await runApplications({home:f.home,batch,packetIds:[plan.packets[0].id],adapter:f.adapter,now:()=>new Date(before)});
+ assert.equal(first[0].status,'submitted');
+ assert.equal(first[0].authorization.grantId,id);
+ assert.equal(f.dispatches.length,1);
+ const second=await runFiniteApplicationBatch({home:f.home,id,adapterFactory:()=>{throw Error('unexpected browser');}});
+ assert.equal(second.results[f.job.id].confirmed,true);
+ assert.deepEqual(await f.store.read('application-policy.json'),policy);
+});
+
+test('finite shortlist rechecks employer caps, approval and revocation at the final commitment',async t=>{
+ for(const change of ['employer-cap','revoke','budget','expiry','unapproved'])await t.test(change,async t=>{
+  const f=await midnightFixture(t),at=()=>new Date(f.clock.time);
+  const {id}=await authorizeBatch(f,{now:at,expiresAt:after,
+   employerLimits:[{company:f.job.company,max:1,days:30,source:'https://example.invalid/terms'}]});
+  const batch={id,jobId:f.job.id};
+  if(change==='unapproved'){
+   const registry=await f.store.read('resume-registry.json');delete registry.variants.product.approvalPath;await f.store.write('resume-registry.json',registry);
+   await assert.rejects(prepareApplications({home:f.home,batch,jobIds:[f.job.id],adapter:f.adapter,now:at}),/requires approval/);
+   return;
+  }
+  const plan=await prepareApplications({home:f.home,batch,jobIds:[f.job.id],adapter:f.adapter,now:at});
+  f.adapter.captureVerificationCheckpoint=async()=>{
+   if(change==='revoke')await cancelApplicationBatch({home:f.home,id});
+   if(change==='expiry')f.clock.time=after;
+   if(change==='budget'){const p=await f.store.read('application-policy.json');p.dailyBudgetUsd++;await f.store.write('application-policy.json',p);}
+   if(change==='employer-cap')await f.store.write('history.json',[{company:f.job.company,role:'A different role',posting:'https://example.invalid/role',status:'submitted',date:'2026-11-09'}]);
+  };
+  const [held]=await runApplications({home:f.home,batch,packetIds:[plan.packets[0].id],adapter:f.adapter,now:at});
+  assert.equal(held.status,'held');assert.equal(held.finalActionAt,undefined);assert.equal(f.dispatches.length,0);
+ });
+});
+
+test('one-shot runner classifies unsupported destinations and dispatches its eligible member through normal native checks',async t=>{
+ const f=await midnightFixture(t);
+ const unsupported={...f.job,id:'external',url:'https://example.invalid/custom-form',company:'Other Studio'};
+ const unselected={...f.job,id:'not-listed',url:'https://job-boards.greenhouse.io/example/jobs/302'};
+ await f.store.write('jobs.json',[unsupported,f.job,unselected]);
+ const jobs=[f.job,unsupported].map(({id,url})=>({id,url,track:'product'}));
+ const {id}=await authorizeBatch(f,{jobs});
+ const result=await runFiniteApplicationBatch({home:f.home,id,adapterFactory:()=>f.adapter});
+ assert.equal(result.results.test.confirmed,true);assert.equal(result.results.external.status,'unsupported_employer_form');
+ assert.deepEqual(Object.keys(result.results).sort(),['external','test']);assert.equal(f.dispatches.length,1);
+ assert.equal((await f.store.read('application-ledger.json'))[0].authorization.batchId,id);
+ await assert.rejects(runFiniteApplicationBatch({home:f.home,id,jobIds:[unselected.id],adapterFactory:()=>f.adapter}),/Unrecognized/);
+});
 
 test('a draft crossing Chicago midnight reserves the new submission day before dispatch', async t => {
   const { clock, store, adapter, run, dispatches } = await midnightFixture(t);

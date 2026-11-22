@@ -11,6 +11,7 @@ import { employerBoardSourceAnswer, optionForAnswer, sameAnswer } from './applic
 import {loadEvidence,roleTrack,qualityDigest,jobDigest,selectTrackResume,tracks} from './quality.js';
 import {evidenceQuestionScope,openEvidenceQuestions} from './evidence-answers.js';
 import {reviewWithEvidence} from './evidence-review.js';
+import {activeBatch,batchPolicyFor,employerBatchLimitReached} from './application-batch.js';
 import {mixedCompensation} from './sources.js';
 import {greenhousePosting, applicationPosting, approvedPostingPermission, bindObservedPostingPermission, greenhouseAnswerFor, observeGreenhouseQuestions, readGreenhouseAnswers} from './greenhouse-inbox.js';
 export { optionForAnswer, sameAnswer } from './application-values.js';
@@ -281,9 +282,13 @@ export function authorizationMatches(approval,packet,now) {
 }
 export function standingAuthorizationMatches(policy,packet,adapter){
  const grant=policy?.standingAuthorization;
+ if(packet.batchId && policy?.[activeBatch]?.id!==packet.batchId)return false;
+ if(policy?.[activeBatch] && packet.job && (packet.job.id!==policy[activeBatch].member.id || packet.batchId!==policy[activeBatch].id))return false;
  return adapter?.transport==='playwright'&&policy.authorizationMode==='search-rules'&&grant?.enabled===true&&grant.id&&grant.evidence&&grant.resumeTrack===policy.applicationResumeTrack&&grant.resumeSha256===packet.resumeSha256&&grant.profileSha256===packet.profileSha256&&grant.searchSha256===packet.searchSha256&&grant.maxPerDay===policy.maxPerDay&&grant.dailyBudgetUsd===policy.dailyBudgetUsd&&grant.timezone===policy.timezone;
 }
 function applicationAuthorization(policy,packet,adapter,approvals,at){
+ if(packet.batchId && (!policy[activeBatch] || !standingAuthorizationMatches(policy,packet,adapter)))return null;
+ if(packet.batchId)return {mode:'search-rules',grantId:packet.batchId,batchId:packet.batchId,scopeDigest:packet.batchId};
  if(standingAuthorizationMatches(policy,packet,adapter))return {mode:'search-rules',grantId:policy.standingAuthorization.id,scopeDigest:digest(policy.standingAuthorization)};
  return approvals.some(a=>authorizationMatches(a,packet,at))?{mode:'per-posting-packet',packetDigest:packet.digest}:null;
 }
@@ -349,8 +354,16 @@ async function packetFromInspection(store,job,inspection,ctx,at,adapter) {
  packet.digest=digest(packet);return packet;
 }
 /** Inspect only: no contact fields, uploads or final buttons are touched. */
-export async function prepareApplications({home,adapter,limit=15,jobIds,restartAuthorizationId,now=()=>new Date()}) {
- const store=new ApplicationStore(home),ctx=await prerequisites(store,now()),jobs=await store.read('jobs.json',[]),attempts=await store.read('application-ledger.json',[]);
+async function scopedPrerequisites(store,at,batch,job,adapter){
+ const policy=batch?await batchPolicyFor(store,batch,job,at,adapter):undefined;
+ const ctx=await prerequisites(store,at,policy);
+ if(batch && !standingAuthorizationMatches(ctx.policy,ctx,adapter))throw Error('Shortlist profile, search rules or résumé changed');
+ return ctx;
+}
+export async function prepareApplications({home,adapter,limit=15,jobIds,restartAuthorizationId,batch,now=()=>new Date()}) {
+ const store=new ApplicationStore(home),jobs=await store.read('jobs.json',[]),attempts=await store.read('application-ledger.json',[]);
+ if(batch && (restartAuthorizationId || jobIds?.length!==1 || jobIds[0]!==batch.jobId))throw Error('Select one exact shortlist member');
+ const ctx=await scopedPrerequisites(store,now(),batch,batch&&jobs.find(j=>j.id===batch.jobId),adapter);
  const hold=submissionHold(ctx.policy,adapter);if(hold)return {createdAt:now().toISOString(),packets:[],held:[{reason:hold==='review_only'?'Manual final submission: prepare local evidence packets instead':'Browser automation risk must be explicitly acknowledged'}]};
  const packets=[],held=[],inspectedIds=new Set(),clearedQuestions=[];
  for(const job of jobs){
@@ -361,6 +374,7 @@ export async function prepareApplications({home,adapter,limit=15,jobIds,restartA
   const restart=await restartException(store,restartAuthorizationId,job,ctx,attempts,adapter,now());
   if(restartAuthorizationId&&!restart)continue;
   if(!supportedPosting(job.url)||!restart&&duplicate(job,ctx.history,attempts,ctx.reapplicationReviews)||['applied','dismissed','rejected'].includes(job.status))continue;
+  if(employerBatchLimitReached(ctx.policy[activeBatch],ctx.history,attempts,now())){held.push({id:job.id,company:job.company,title:job.title,reason:'Published employer application limit reached'});continue;}
   const quality=await qualityGate(store,ctx,job,undefined,adapter);
   const contributorReviewed=quality.contributorReviewed || meetsContributorRule(job,ctx.policy,now());
   if(!quality.ok){
@@ -385,6 +399,7 @@ export async function prepareApplications({home,adapter,limit=15,jobIds,restartA
    held.push({id:job.id,company:job.company,title:job.title,url:job.url,reason:'Missing verified answers or supported controls',questions:plan.missing});continue;}
   const packet={id:randomUUID(),job,tabId:inspection.tabId,createdAt:now().toISOString(),expiresAt:new Date(now().getTime()+60*60*1000).toISOString(),resumeSha256:ctx.resumeSha256,profileSha256:ctx.profileSha256,searchSha256:ctx.searchSha256,formDigest:formDigest(inspection.form),salary:pay,location:inspection.location,fields:plan.actions.map(a=>a.field.label),answersPreview:plan.actions.map(a=>({question:a.field.label,answer:a.value})),resumeFilename:path.basename(ctx.connections.resume)};
   if(plan.inboxAnswerSha256)packet.inboxAnswerSha256=plan.inboxAnswerSha256;
+  if(batch)packet.batchId=batch.id;
   if(restart)packet.restartAuthorizationId=restart.id;
   if(quality.qualitySha256)packet.qualitySha256=quality.qualitySha256;
   packet.digest=digest(packet);packets.push(packet);
@@ -409,8 +424,9 @@ export async function prepareApplications({home,adapter,limit=15,jobIds,restartA
  return result;
 }
 /** Executes only immutable, explicitly authorized packets. Exceptions after a submit click remain unknown forever until reconciled. */
-export async function runApplications({home,adapter,now=()=>new Date(),limit=15,resumeAttemptId,packetIds,shouldContinue=()=>true}) {
+export async function runApplications({home,adapter,now=()=>new Date(),limit=15,resumeAttemptId,packetIds,batch,shouldContinue=()=>true}) {
  const store=new ApplicationStore(home);
+ if(batch && (resumeAttemptId || packetIds?.length!==1))throw Error('Select one prepared shortlist packet');
  return store.lock(async()=>{
   const modeHold=submissionHold(await store.read('application-policy.json',{}),adapter);if(modeHold)return [{status:modeHold}];
   const plan=await store.read('application-plan.json',null),approvals=await store.read('application-approvals.json',[]);
@@ -420,6 +436,7 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
   if(resumeAttemptId&&adapter.transport==='playwright'&&(await store.read('application-policy.json',{})).authorizationMode==='search-rules'){
    const ledger=await store.read('application-ledger.json',[]),held=ledger.find(a=>a.id===resumeAttemptId&&a.status==='held');
    if(!held)return [];
+   if(held.authorization?.batchId)return [{status:'finite_batch_draft_held',jobId:held.jobId}];
    const ctx=await prerequisites(store,now()),job=(await store.read('jobs.json',[])).find(j=>j.id===held.jobId);
    const scope={resumeSha256:ctx.resumeSha256,profileSha256:ctx.profileSha256,searchSha256:ctx.searchSha256};
    if(!standingAuthorizationMatches(ctx.policy,scope,adapter))throw Error('Fresh held draft requires current native standing authorization');
@@ -442,7 +459,9 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
   }
   const results=[];
   for(const packet of plan.packets.filter(p=>!packetIds||packetIds.includes(p.id)).slice(0,limit)){
-   const at=now(),ctx=await prerequisites(store,at),attempts=await store.read('application-ledger.json',[]),key=postingKey(packet.job.url);
+   if(packet.batchId!==batch?.id || batch && packet.job.id!==batch.jobId)continue;
+   const refresh=at=>scopedPrerequisites(store,at,batch,packet.job,adapter);
+   const at=now(),ctx=await refresh(at),attempts=await store.read('application-ledger.json',[]),key=postingKey(packet.job.url);
    if(packet.digest!==digest(Object.fromEntries(Object.entries(packet).filter(([k])=>k!=='digest')))||packet.resumeSha256!==ctx.resumeSha256||packet.profileSha256!==ctx.profileSha256||packet.searchSha256!==ctx.searchSha256||Date.parse(packet.expiresAt)<=at.getTime())throw Error('Application packet changed or expired; prepare and authorize again');
    const resumed=resumeAttemptId?attempts.find(a=>a.id===resumeAttemptId&&a.status==='held'&&a.packetDigest===packet.digest):null;
    if(resumeAttemptId&&!resumed)continue;
@@ -450,7 +469,8 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
    if(packet.restartAuthorizationId&&!restart){results.push({jobId:packet.job.id,status:'restart_authorization_held'});continue;}
    if(!restart&&duplicate(packet.job,ctx.history,attempts.filter(a=>a.id!==resumed?.id),ctx.reapplicationReviews)){results.push({jobId:packet.job.id,status:'duplicate_held'});continue;}
    const day=dayAt(at,ctx.policy.timezone),today=attempts.filter(a=>(a.costDay||a.day)===day);
-   if(dailyQuotaReached(ctx.policy,ctx.history,attempts,day,resumed?.id)){results.push({status:'daily_limit'});break;}
+   if(employerBatchLimitReached(ctx.policy[activeBatch],ctx.history,attempts,at,resumed?.id)){results.push({status:'employer_limit'});break;}
+   if(!batch && dailyQuotaReached(ctx.policy,ctx.history,attempts,day,resumed?.id)){results.push({status:'daily_limit'});break;}
    const cost=adapter.estimatedCostUsd;
    if(!Number.isFinite(cost)||cost<0||today.reduce((n,a)=>n+(a.reservedCostUsd||0),0)+cost>ctx.policy.dailyBudgetUsd){results.push({status:'budget_limit'});break;}
    const authorization=applicationAuthorization(ctx.policy,packet,adapter,approvals,at);
@@ -475,7 +495,7 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
    try{
     let activeInspection=inspection,activeActions=actions.actions,check;
     for(let pass=0;pass<3;pass++){
-     if(pass>0){const live=await prerequisites(store,now());if(!await shouldContinue()||!applicationAuthorization(live.policy,packet,adapter,await store.read('application-approvals.json',[]),now()))throw Error('Application authorization changed during conditional form handling');}
+     if(pass>0||batch){const live=await refresh(now());if(!await shouldContinue()||!applicationAuthorization(live.policy,packet,adapter,await store.read('application-approvals.json',[]),now()))throw Error('Application authorization changed during conditional form handling');}
      if(packet.inboxAnswerSha256){
       const beforeFill=await applicationFillPlan(store,packet.job,activeInspection.form,ctx,adapter);
       if(beforeFill.missing.length || beforeFill.inboxAnswerSha256!==packet.inboxAnswerSha256)throw Error('Inbox answers changed before fill');
@@ -502,7 +522,7 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
      }
      delete attempt.finalButtonCheck;
     }
-    const current=await prerequisites(store,now());
+    const current=await refresh(now());
     if(current.skippedPostings.has(applicationPosting(packet.job.url)?.key)||submissionHold(current.policy,adapter)||!(await qualityGate(store,current,packet.job,packet,adapter)).ok)throw Error('Submission mode or quality evidence changed');
     const currentAttempts=await store.read('application-ledger.json',[]),currentRestart=await restartException(store,packet.restartAuthorizationId,packet.job,current,currentAttempts,adapter,now(),attempt.id);
     if(current.resumeSha256!==packet.resumeSha256||current.profileSha256!==packet.profileSha256||current.searchSha256!==packet.searchSha256||!applicationAuthorization(current.policy,packet,adapter,await store.read('application-approvals.json',[]),now())||packet.restartAuthorizationId&&!currentRestart||!currentRestart&&duplicate(packet.job,current.history,currentAttempts.filter(a=>a.id!==attempt.id),current.reapplicationReviews))throw Error('Submission authorization or applicant state changed');
@@ -525,7 +545,11 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
       await save();break;
      }
      const activation=now(),finalDay=dayAt(activation,current.policy.timezone);
-     if(dailyQuotaReached(current.policy,finalHistory,currentAttempts,finalDay,attempt.id)){
+     if(batch){
+      const final=await refresh(activation);
+      if(!applicationAuthorization(final.policy,packet,adapter,[],activation)||employerBatchLimitReached(final.policy[activeBatch],final.history,currentAttempts,activation,attempt.id))throw Error('Shortlist authorization or employer quota changed before submission');
+     }
+     if(!batch && dailyQuotaReached(current.policy,finalHistory,currentAttempts,finalDay,attempt.id)){
       attempt.status='held';attempt.reason='Daily submission limit reached before final submission';
       delete attempt.finalActionAt;
       await save();break;
