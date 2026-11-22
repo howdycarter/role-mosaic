@@ -172,3 +172,33 @@ test('a campaign that ends during the final checkpoint leaves the draft held', a
   assert.equal(result.finalActionAt, undefined);
   assert.deepEqual(dispatches, []);
 });
+
+test('a reviewed IC specialization belongs to the exact finite grant and never replaces the normal policy',async t=>{
+ const {inboxRoleReview,saveInboxRoleReview}=await import('../src/inbox-role-review.js');
+ const {individualContributorReviewed}=await import('../src/applications.js');
+ const {batchPolicyFor}=await import('../src/application-batch.js');
+ const f=await midnightFixture(t);
+ const job={...f.job,id:'staff',title:'Staff Product Engineer',description:'Requirements\nSynthetic project delivery.'};
+ await f.store.write('jobs.json',[job]);await f.store.write('quality-reviews.json',{});
+ const {id:batchId}=await authorizeBatch(f,{jobs:[{id:job.id,url:job.url,track:'engineering'}]});
+ const initial=await runFiniteApplicationBatch({home:f.home,id:batchId,adapterFactory:()=>{throw Error('unexpected browser');}});
+ assert.equal(initial.results[job.id].status,'role_evidence_required');
+ await f.store.write('finite-application-batch-results.json',{id:batchId,results:{[job.id]:{status:'preflight_hold',reason:'Privacy choice required'}}});
+ await assert.rejects(inboxRoleReview(f.store,job.id,{batchId}),/no longer has an open evidence review/);
+ await f.store.write('finite-application-batch-results.json',{id:batchId,results:{[job.id]:{status:'preflight_hold',reason:'Individual-contributor specialization requires review'}}});
+ const options={batchId},view=await inboxRoleReview(f.store,job.id,options);
+ assert.ok(view.canReviewIC&&view.needsIC);
+ const data={jobId:job.id,revision:view.revision,confirm:true,reviewer:'Local synthetic review',approveIC:true,
+  requirements:[{text:'Synthetic project delivery.',status:'supported',evidenceIds:['synthetic-fact']}],
+  icEvidence:'The linked source documents the required project delivery.',icFactIds:['synthetic-fact']};
+ const base=await f.store.read('application-policy.json');
+ await assert.rejects(saveInboxRoleReview(f.store,{...data,icFactIds:['fake']},options),/Specialization review/);
+ assert.equal((await saveInboxRoleReview(f.store,data,options)).ready,true);
+ const persisted=await f.store.read('application-policy.json'),{individualContributorReviews,...rest}=persisted;
+ assert.deepEqual(rest,base);
+ const effective=await batchPolicyFor(f.store,{id:batchId,jobId:job.id},job,new Date(),{transport:'playwright'});
+ assert.ok(individualContributorReviewed(job,effective));
+ assert.equal(individualContributorReviewed(job,persisted),false);
+ await cancelApplicationBatch({home:f.home,id:batchId});
+ await assert.rejects(inboxRoleReview(f.store,job.id,options),/inactive/);
+});

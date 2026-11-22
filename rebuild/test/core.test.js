@@ -37,7 +37,7 @@ test('Ashby keeps geography bound to each primary or secondary workplace',async(
   {location:'New York',isRemote:true,workplaceType:'Hybrid',address:{postalAddress:{...country,addressLocality:'New York'}}},
   {location:'Remote',isRemote:true,workplaceType:'Remote',address:{postalAddress:{...country,addressRegion:'California'}}},
   {location:'Toronto',isRemote:true,secondaryLocations:[{location:'New York',address:country}]},
-  {location:'Remote',isRemote:true,address:{postalAddress:country}},
+  {location:'Remote',isRemote:true,address:{postalAddress:country},descriptionPlain:'Open to hiring remote across the US.'},
   {location:'Toronto',workplaceType:'Remote',secondaryLocations:[{location:'United States',address:country}]},
   {location:'Northern California',isRemote:true,secondaryLocations:[{location:'Austin, TX',address:country}]},
   {location:'Remote US',workplaceType:'OnSite'},

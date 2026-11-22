@@ -1,6 +1,6 @@
 import {mkdir,readFile,writeFile,copyFile} from 'node:fs/promises';import path from 'node:path';
 import {ApplicationStore,postingKey} from './applications.js';import {evaluate,historyMatch,createHistoryLookup} from './core.js';
-import {loadEvidence,roleTrack,selectTrackResume,qualityDigest,jobDigest,tracks} from './quality.js';
+import {evidenceForTrack,loadEvidence,roleTrack,selectTrackResume,qualityDigest,jobDigest,tracks} from './quality.js';
 import {reviewWithEvidence} from './evidence-review.js';
 import {boundedFile} from './career.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -24,6 +24,7 @@ export async function recordRoleReview({home,jobId,file,confirm,reviewer}){
  const reviews=await store.read('quality-reviews.json',{});reviews[job.id]=review;await store.write('quality-reviews.json',reviews);return reviewWithEvidence(job,evidence,resume,reviews).assessment;
 }
 export function makeRoleReview(job,evidence,resume,reviewer,requirements){
+ evidence=evidenceForTrack(evidence,roleTrack(job.title));
  if(typeof reviewer!=='string'||!reviewer.trim())throw Error('Identify the reviewer');
  if(!Array.isArray(requirements)||!requirements.length||requirements.some(r=>typeof r.text!=='string'||!r.text.trim()||!['supported','unknown','contradicted'].includes(r.status)||!Array.isArray(r.evidenceIds)||r.evidenceIds.some(id=>typeof id!=='string')))throw Error('List each requirement, status and evidence IDs; leave unsupported requirements unknown');
  if(requirements.some(r=>r.questions!==undefined && (!Array.isArray(r.questions) || r.questions.length>20 || r.questions.some(q=>typeof q!=='string'||!q.trim()||q.length>3000))))throw Error('Supply concise questions only for missing facts.');

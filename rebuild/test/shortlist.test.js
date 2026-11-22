@@ -34,3 +34,31 @@ test('employer-hosted posting must be linked by the same official Greenhouse req
   assert.equal((await inspectShortlistPosting(local, fetcher(local.url.replace('https:', 'http:')))).posting, local.url);
   assert.equal(await inspectShortlistPosting(local, fetcher('https://other.invalid/?gh_jid=123')), null);
 });
+
+test('an older generic Ashby location is rechecked against the same employer posting, country and hiring text', async () => {
+  const description = 'Open to hiring remote across the US — we also have offices in several cities.';
+  const url = 'https://jobs.ashbyhq.com/example/123';
+  const cached = {...job, url, location:'Remote', description};
+  const posting = {id:'123',jobUrl:url,title:job.title,location:'Remote',isRemote:true,workplaceType:'Remote',
+    address:{postalAddress:{addressCountry:'United States'}}, descriptionPlain:description,
+    compensation:{compensationTiers:[{components:[{compensationType:'Salary',interval:'1 YEAR',currencyCode:'USD',minValue:160000,maxValue:200000}]}]}};
+  async function check(change, cachedChange = {}) {
+    return researchShortlist({jobs:[{...cached,...cachedChange}],search,history:[],ledger:[],track:'engineering',
+      inspect:j=>inspectShortlistPosting(j,async resource=>{
+        assert.equal(resource,'https://api.ashbyhq.com/posting-api/job-board/example?includeCompensation=true');
+        return Response.json({jobs:[{...posting,...change}]});
+      })});
+  }
+  assert.equal((await check({})).results[0].passesLiveSearchRules,true);
+  for (const change of [
+    {address:{}}, {address:{postalAddress:{addressCountry:'Canada'}}},
+    {address:{postalAddress:{addressCountry:'US',addressRegion:'California'}}},
+    {isRemote:false}, {workplaceType:'Hybrid'}, {workplaceType:'OnSite'},
+    {descriptionPlain:'We sell to remote customers across the US.'},
+    {descriptionPlain:'We are not open to hiring remote across the US.'},
+    {descriptionPlain:description+' Candidates must be located in Oregon.'},
+    {descriptionPlain:description+' We are only able to hire in the following states.'},
+  ]) assert.equal((await check(change)).results[0].passesLiveSearchRules,false,JSON.stringify(change));
+  assert.equal((await check({}, {description:'Corporate offices across the US.'})).checked,0);
+  assert.equal((await check({title:'A different opening'})).results[0].passesLiveSearchRules,undefined);
+});

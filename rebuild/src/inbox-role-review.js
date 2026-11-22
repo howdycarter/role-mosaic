@@ -1,23 +1,33 @@
 import { digest, meetsContributorRule, postingKey, standingAuthorizationMatches } from './applications.js';
+import { batchPolicyFor } from './application-batch.js';
 import { evidenceQuestionScope, openEvidenceQuestions } from './evidence-answers.js';
 import { mandatoryClauses, reviewWithEvidence } from './evidence-review.js';
 import { htmlText } from './career.js';
 import { makeRoleReview } from './packets.js';
-import { jobDigest, loadEvidence, roleTrack, selectTrackResume } from './quality.js';
+import { evidenceForTrack, jobDigest, loadEvidence, roleTrack, selectTrackResume } from './quality.js';
 
 const clean = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 
-async function reviewContext(store, jobId) {
-  const [plan, jobs, ledger, reviews, policy, profile, search, replies] = await Promise.all([
+async function reviewContext(store, jobId, batchId) {
+  const [plan, jobs, ledger, reviews, persistedPolicy, profile, search, replies] = await Promise.all([
     store.read('application-plan.json', {held:[]}), store.read('jobs.json', []), store.read('application-ledger.json', []),
     store.read('quality-reviews.json', {}), store.read('application-policy.json', {}), store.read('application-profile.json', {}), store.read('search.json', {}), store.read('evidence-replies.json', []),
   ]);
   const job = jobs.find(j => j.id === jobId);
-  const hold = plan.held?.find(h => h.id === jobId && /quality review required|specialization requires review/i.test(h.reason));
+  let hold = plan.held?.find(h => h.id === jobId && /quality review required|specialization requires review/i.test(h.reason));
+  let policy = persistedPolicy;
+  if (batchId) {
+    const results = await store.read('finite-application-batch-results.json', {});
+    const result = results.results?.[jobId];
+    hold = results.id === batchId && (result?.status === 'role_evidence_required' ||
+      (result?.status === 'preflight_hold' && /quality review required|specialization requires review/i.test(result.reason)));
+    policy = await batchPolicyFor(store, {id:batchId,jobId}, job, new Date(), {transport:'playwright'});
+  }
   if (!hold || !job || !['new','saved'].includes(job.status || 'new') || job.listingState === 'unlisted' ||
       ledger.some(a => a.jobId === jobId && a.status !== 'preflight_hold')) throw Error('This role no longer has an open evidence review.');
   const track = roleTrack(job.title);
-  const [evidence, resume] = await Promise.all([loadEvidence(store.root), selectTrackResume(store.root, track)]);
+  const [allEvidence, resume] = await Promise.all([loadEvidence(store.root), selectTrackResume(store.root, track)]);
+  const evidence=evidenceForTrack(allEvidence,track);
   const previous = reviews[jobId];
   const derived = reviewWithEvidence(job,evidence,resume,reviews), {assessment} = derived;
   const description = htmlText(htmlText(job.description || ''));
@@ -37,11 +47,11 @@ async function reviewContext(store, jobId) {
     facts:evidence.facts.filter(f => f.tracks.includes(track)).map(({id,text,sourceId}) => ({id,text,sourceId})),
     requirements:derived.requirements || (priorCurrent ? previous.requirements : assessment.requirements.map(r => ({text:r.text,status:'unknown',evidenceIds:[]}))),
     needsIC:!meetsContributorRule(job,policy) && !(derived.handsOnPreference && policy.applicationResumeTrack===track && canReviewIC), canReviewIC:!!canReviewIC};
-  return {view,assessment,job,evidence,resume,policy,reviews,scope,replies,questionScope};
+  return {view,assessment,job,evidence,resume,persistedPolicy,reviews,scope,replies,questionScope};
 }
 
-export async function inboxRoleReview(store, jobId) {
-  return (await reviewContext(store, jobId)).view;
+export async function inboxRoleReview(store, jobId, {batchId} = {}) {
+  return (await reviewContext(store, jobId, batchId)).view;
 }
 export async function saveEvidenceReplies(store, data) {
   return store.lock(async () => {
@@ -63,9 +73,9 @@ export async function saveEvidenceReplies(store, data) {
   });
 }
 
-export async function saveInboxRoleReview(store, data) {
+export async function saveInboxRoleReview(store, data, {batchId} = {}) {
   return store.lock(async () => {
-    const {view,assessment,job,evidence,resume,policy,reviews,scope} = await reviewContext(store,data.jobId);
+    const {view,assessment,job,evidence,resume,persistedPolicy,reviews,scope} = await reviewContext(store,data.jobId,batchId);
     if (data.revision !== view.revision) throw Error('The posting, sources, résumé or review changed. Reopen this review.');
     if (data.confirm !== true || typeof data.reviewer !== 'string' || !data.reviewer.trim() || data.reviewer.length > 200)
       throw Error('Identify the actual reviewer and confirm that every mandatory requirement was reviewed.');
@@ -89,10 +99,10 @@ export async function saveInboxRoleReview(store, data) {
       throw Error('Specialization review needs a current grant, a ready role review and an explanation linked to verified evidence.');
     await store.write('quality-reviews.json',{...reviews,[job.id]:review});
     if (data.approveIC === true) {
-      const ic = {jobId:job.id,postingKey:postingKey(job.url),jobSha256:digest({title:job.title,location:job.location,description:job.description}),
+      const ic = {jobId:job.id,...(batchId?{batchId}:{}),postingKey:postingKey(job.url),jobSha256:digest({title:job.title,location:job.location,description:job.description}),
         ...scope,reviewedAt:review.reviewedAt,reviewer:review.reviewer,evidence:data.icEvidence.trim(),evidenceIds:[...new Set(data.icFactIds)]};
-      const retained = (policy.individualContributorReviews||[]).filter(r => r.jobId !== job.id);
-      await store.write('application-policy.json',{...policy,individualContributorReviews:[...retained,ic]});
+      const retained = (persistedPolicy.individualContributorReviews||[]).filter(r => r.jobId !== job.id || r.batchId !== batchId);
+      await store.write('application-policy.json',{...persistedPolicy,individualContributorReviews:[...retained,ic]});
     }
     return {ready:assessed.ready,output: assessed.ready && (!view.needsIC || data.approveIC === true)
       ? 'Review saved. Run Mosaic to recheck this role against your current rules.'

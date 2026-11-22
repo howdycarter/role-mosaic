@@ -45,7 +45,7 @@ async function qualityGate(store,ctx,job,packet,adapter){
 export function individualContributorReviewed(job,policy,at=new Date()) {
  const grant=policy.standingAuthorization;
  if(policy.authorizationMode!=='search-rules'||!grant?.enabled)return false;
- return (policy.individualContributorReviews||[]).some(r=>r.jobId===job.id&&r.postingKey===postingKey(job.url)&&r.jobSha256===digest({title:job.title,location:job.location,description:job.description})&&r.resumeSha256===grant.resumeSha256&&r.profileSha256===grant.profileSha256&&r.searchSha256===grant.searchSha256&&r.evidence?.trim()&&Date.parse(r.reviewedAt)<=at.getTime()&&at.getTime()-Date.parse(r.reviewedAt)<24*60*60*1000);
+ return (policy.individualContributorReviews||[]).some(r=>(!r.batchId||r.batchId===policy[activeBatch]?.id)&&r.jobId===job.id&&r.postingKey===postingKey(job.url)&&r.jobSha256===digest({title:job.title,location:job.location,description:job.description})&&r.resumeSha256===grant.resumeSha256&&r.profileSha256===grant.profileSha256&&r.searchSha256===grant.searchSha256&&r.evidence?.trim()&&Date.parse(r.reviewedAt)<=at.getTime()&&at.getTime()-Date.parse(r.reviewedAt)<24*60*60*1000);
 }
 export function meetsContributorRule(job, policy, at = new Date()) {
  return policy.requireICReview === false || /director|vice president|\bvp\b|head|chief/i.test(job.title) ||

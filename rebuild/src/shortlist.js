@@ -3,6 +3,7 @@ import { postingKey, samePosting } from './applications.js';
 import { roleTrack, tracks } from './quality.js';
 import { employerPostingUrl, livePostingEvidence } from './sources.js';
 import { mongoEmbedRoute } from './greenhouse-embed.js';
+import { ashbyUSRemoteHiring } from './location.js';
 
 // Some employers publish Greenhouse requisitions on their own careers domain.
 export async function inspectShortlistPosting(job, fetcher = fetch, search = {}) {
@@ -41,7 +42,8 @@ export async function researchShortlist({ jobs, search, history, ledger, track, 
     if (roleTrack(job.title) !== track || job.listingState !== 'listed' || !['new', 'saved'].includes(job.status ?? 'new') ||
         !samePosting(job.url, job.url) || prior.has(postingKey(job.url)) || known(job)) continue;
     const fit = evaluate(job, search);
-    if (fit.reasons.every(reason => reason === 'Annual USD base compensation needs verification')) {
+    const recheckRemote = /^remote$/i.test(job.location || '') && new URL(job.url).hostname==='jobs.ashbyhq.com' && ashbyUSRemoteHiring(job.description);
+    if (fit.reasons.every(reason => reason === 'Annual USD base compensation needs verification' || (reason === 'Location needs review' && recheckRemote))) {
       candidates.push({ job, fit });
     }
   }

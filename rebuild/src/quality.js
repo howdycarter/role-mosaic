@@ -108,8 +108,45 @@ export async function loadEvidence(home){
  const ids=new Set(),facts=[];
  for(const f of data.facts||[]){if(typeof f.id!=='string'||ids.has(f.id)||f.verified!==true||typeof f.quote!=='string'||!f.quote.trim()||f.text!==f.quote||!texts.get(f.sourceId)?.includes(f.quote)||!Array.isArray(f.tracks)||!f.tracks.every(t=>tracks.includes(t))||!Array.isArray(f.capabilities)){issues.push('Unverified, unsupported or duplicate fact: '+(f.id||'unknown'));continue;}ids.add(f.id);facts.push(f);}
  const caseStudies=(data.caseStudies||[]).filter(c=>{try{return c.id&&Array.isArray(c.tracks)&&c.tracks.every(t=>tracks.includes(t))&&c.evidenceIds?.length&&c.evidenceIds.every(id=>ids.has(id))&&new URL(c.url).protocol==='https:'&&!new URL(c.url).username&&!new URL(c.url).password}catch{return false}});
- return {facts,caseStudies,issues,digest:qualityDigest({data,validSources:[...texts.keys()],validFacts:facts.map(f=>f.id)}),configured:(data.sources||[]).length>0};
+ const base={facts,caseStudies,issues,digest:qualityDigest({data,validSources:[...texts.keys()],validFacts:facts.map(f=>f.id)}),configured:(data.sources||[]).length>0,
+  sourceHashes:Object.fromEntries((data.sources||[]).filter(s=>texts.has(s.id)).map(s=>[s.id,s.sha256]))};
+ const projections={};
+ await Promise.all(tracks.map(async track=>{
+  try{
+   const selection=await json(home,'evidence-projection-'+track+'.json',null);
+   if(selection===null)return;
+   const expected=makeEvidenceProjection(base,track,selection.factIds,selection.caseStudyIds);
+   if(qualityDigest(selection)!==qualityDigest(expected))throw Error('Projection differs from verified evidence');
+   const extend=(rows,ids)=>rows.map(row=>ids.includes(row.id)&&!row.tracks.includes(track)?{...row,tracks:[...row.tracks,track]}:row);
+   projections[track]={...base,facts:extend(facts,expected.factIds),caseStudies:extend(caseStudies,expected.caseStudyIds),digest:qualityDigest([base.digest,expected])};
+  }catch{
+   const reason='Track evidence selection needs verification';
+   projections[track]={...base,projectionError:reason,issues:[...issues,reason],digest:qualityDigest([base.digest,track,reason])};
+  }
+ }));
+ return {...base,projections};
 }
+
+// Project only explicit, already verified records. Pin their complete contents and
+// underlying source hashes so changed evidence cannot flow into a different track.
+export function makeEvidenceProjection(base,track,factIds,caseStudyIds){
+ if(!tracks.includes(track)||![factIds,caseStudyIds].every(ids=>Array.isArray(ids)&&ids.every(id=>typeof id==='string'&&id.length>0)&&new Set(ids).size===ids.length)||
+    (!factIds.length&&!caseStudyIds.length))throw Error('Select distinct existing evidence IDs for a supported track');
+ const select=(rows,ids)=>[...ids].sort().map(id=>{
+  const matches=rows.filter(row=>row.id===id);
+  if(matches.length!==1)throw Error('Evidence ID is missing or ambiguous: '+id);
+  return matches[0];
+ });
+ const selectedFacts=select(base.facts,factIds),selectedCases=select(base.caseStudies,caseStudyIds);
+ const allFacts=new Set([...base.facts.filter(f=>f.tracks.includes(track)).map(f=>f.id),...factIds]);
+ if(selectedCases.some(c=>!c.evidenceIds.every(id=>allFacts.has(id))))throw Error('Select every verified fact required by each case study');
+ const supporting=select(base.facts,new Set([...factIds,...selectedCases.flatMap(c=>c.evidenceIds)]));
+ const sources=supporting.map(f=>base.sourceHashes[f.sourceId]);
+ if(sources.some(hash=>!/^[a-f0-9]{64}$/.test(hash)))throw Error('Source hash is missing');
+ return {version:1,track,factIds:selectedFacts.map(f=>f.id),caseStudyIds:selectedCases.map(c=>c.id),
+  selectionSha256:qualityDigest([track,supporting,selectedCases,sources])};
+}
+export function evidenceForTrack(evidence,track){return evidence.projections?.[track]||evidence;}
 export async function selectTrackResume(home,track){
  const registry=await json(home,'resume-registry.json',{variants:{}}),v=registry.variants?.[track];
  if(!track||!v)return {status:'missing',track,reason:'No résumé registered for this track'};
@@ -119,7 +156,10 @@ export async function selectTrackResume(home,track){
  }catch{return {track,status:'changed',reason:'Registered PDF or approval is missing or changed'}}
 }
 export function assessQuality(job,evidence,{resume,review,now=new Date()}={}){
- const track=roleTrack(job.title||''),facts=evidence.facts.filter(f=>f.tracks.includes(track)),requirements=roleRequirements(job).map(r=>bindRequirement(r,facts)),missingRequirements=requirements.filter(r=>!r.evidenceIds.length),caseStudies=evidence.caseStudies.filter(c=>c.tracks.includes(track)&&c.evidenceIds.every(id=>facts.some(f=>f.id===id))),reasons=[];
+ const track=roleTrack(job.title||'');
+ evidence=evidenceForTrack(evidence,track);
+ const facts=evidence.facts.filter(f=>f.tracks.includes(track)),requirements=roleRequirements(job).map(r=>bindRequirement(r,facts)),missingRequirements=requirements.filter(r=>!r.evidenceIds.length),caseStudies=evidence.caseStudies.filter(c=>c.tracks.includes(track)&&c.evidenceIds.every(id=>facts.some(f=>f.id===id))),reasons=[];
+ if(evidence.projectionError)reasons.push(evidence.projectionError);
  if(!track)reasons.push('Different profession or unsupported role track');
  if(!facts.length)reasons.push('No source-backed evidence for this track');
  if(missingRequirements.length)reasons.push('Mandatory specialization or tenure lacks evidence');

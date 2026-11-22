@@ -1,7 +1,7 @@
 // A previously reviewed qualification can be reused only with the same wording and verified evidence.
 // Unclassified clauses stay open for research. They are never silently counted as reviewed.
 import { htmlText } from './career.js';
-import { assessQuality, jobDigest, roleTrack } from './quality.js';
+import { assessQuality, evidenceForTrack, jobDigest, roleTrack } from './quality.js';
 
 const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
 const sevenDays = 7 * 86400000;
@@ -42,6 +42,7 @@ function portable(text) {
 
 export function reviewWithEvidence(job, evidence, resume, reviews, now = new Date()) {
   const track = roleTrack(job.title);
+  evidence = evidenceForTrack(evidence,track);
   const facts = evidence.facts.filter(f => f.tracks.includes(track));
   const ids = new Set(facts.map(f => f.id));
   const current = reviews[job.id];

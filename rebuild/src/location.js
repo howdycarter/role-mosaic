@@ -1,3 +1,4 @@
+import {htmlText} from './career.js';
 const country = /^(?:us|usa|united states(?: of america)?)$/i;
 
 function normalized(label) {
@@ -39,15 +40,28 @@ export function requiresLocalResidence(text) {
   });
 }
 
+// A generic Remote label or a company's US mailing address does not establish
+// where applicants may work. Match an actual offer to hire across the country.
+export function ashbyUSRemoteHiring(description) {
+  const text = htmlText(htmlText(String(description || ''))).replace(/U\.S\.(?:A\.)?/gi, 'US');
+  const hiring = /(?:^|[\n.!?*]\s*)(?:we(?:'re|’re| are)\s+)?(?:open to hiring|hiring|we hire)\s+(?:fully\s+)?remote(?:ly)?\s+(?:across|throughout|anywhere in)\s+(?:the\s+)?(?:USA?|United States(?: of America)?)(?=\s*(?:[,.!;:\n—–-]|$|(?:or|and)\s+(?:Canada|the UK|London|Europe)\b))/i;
+  const qualifier = /\b(?:excluding|except|only (?:able to hire|open to|hiring|residents|candidates)|(?:hire|hiring|open|based|located) only|(?:select|eligible|following|certain|specific) states|(?:not|unable to|cannot) (?:hiring|hire|employ)|within commuting distance|(?:east|west) coast only|mandatory office|(?:must|required to) (?:be|work) (?:on.?site|in (?:the|our) office))\b/i;
+  return hiring.test(text) && !qualifier.test(text) && !requiresLocalResidence(text);
+}
+
 export function ashbyLocation(job) {
   const workplace = job.workplaceType;
-  const canBeRemote = workplace ? workplace === 'Remote' : job.isRemote === true;
+  const canBeRemote = job.isRemote !== false && (workplace ? workplace === 'Remote' : job.isRemote === true);
   const options = [{location: job.location, address: job.address?.postalAddress}, ...(job.secondaryLocations || [])];
   const labels = options.map(({location = '', address = {}}) => {
     const label = location.trim();
     const locality = [address?.addressLocality, address?.addressRegion].filter(Boolean).join(', ');
     const addressCountry = address?.addressCountry || '';
     const generic = !label || normalized(label) === 'remote' || country.test(normalized(label)) || nationwideUSRemote(label);
+    if (normalized(label) === 'remote' && !locality) {
+      if (canBeRemote && country.test(normalized(addressCountry)) && ashbyUSRemoteHiring(job.descriptionPlain || job.descriptionHtml)) return 'Remote, United States';
+      return [label, country.test(normalized(addressCountry)) ? '' : addressCountry, canBeRemote ? '' : workplace].filter(Boolean).join(', ');
+    }
     // Employers sometimes geocode a "Remote - US" option to an office city.
     // Respect the explicit public label when its country and workplace agree.
     if (canBeRemote && nationwideUSRemote(label) && (!addressCountry || country.test(normalized(addressCountry)))) {
