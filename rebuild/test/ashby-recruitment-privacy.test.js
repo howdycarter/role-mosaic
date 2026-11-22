@@ -111,3 +111,28 @@ test('Chrome shows a complete Ashby notice and separately preserves unfinished a
     if(child.exitCode===null&&!child.signalCode){const stopped=once(child,'exit');child.kill();await stopped;}
   }
 });
+
+test('Ashby phone messaging choices can be declined independently; other radio controls remain held', {
+ skip:process.env.MOSAIC_BROWSER_TESTS!=='1',timeout:30000
+},async t=>{
+ const {chromium}=await import('playwright');
+ const {PlaywrightApplicationAdapter}=await import('../src/playwright-adapter.js');
+ const store=await setup(t),browser=await chromium.launch({headless:true,channel:process.env.MOSAIC_TEST_CHANNEL||undefined});
+ t.after(()=>browser.close());const context=await browser.newContext();
+ const group=(name,medium)=>['Yes - I consent to receiving ','No - I do not consent to receiving '].map(text=>
+  '<label><input type="radio" name="'+name+'">'+text+medium+'</label>').join('');
+ const html='<h1>'+job.title+'</h1><form><div class="ashby-application-form-field-entry"><label class="ashby-application-form-question-title required" for="phone">Phone</label><input id="phone" type="tel"><p>Receive updates regarding your job application</p>'+group('smsConsent','SMS text messages')+group('whatsAppConsent','WhatsApp messages')+'</div><button>Submit application</button></form>';
+ await context.route('**/*',r=>r.fulfill({contentType:'text/html',body:html}));
+ const adapter=new PlaywrightApplicationAdapter(context,{home:store.root,evidenceLoader:async()=>null}),view=await adapter.inspect(job);
+ const fields=view.form.fields.filter(f=>f.declineContactOption); assert.equal(fields.length,2);
+ assert.ok(!view.form.fields.some(f=>f.label==='Manual control: Phone'));
+ const prepared=fillPlan({fields,resume:{},submit:{}},profile,{inboxAnswer:f=>f.declineContactOption,job});
+ assert.deepEqual(prepared.actions.map(a=>a.value),fields.map(f=>f.declineContactOption));
+ const positive=fillPlan({fields,resume:{},submit:{}},profile,{inboxAnswer:f=>f.options[0],job});
+ assert.equal(positive.actions.length,0);assert.equal(positive.missing.length,2);
+ // Passing the fields' actual choices exercises the same native radio readback.
+ for(const field of fields){const root=adapter.locator(view.tab,field),radio=root.getByRole('radio',{name:field.declineContactOption,exact:true});await radio.check();assert.equal(await radio.isChecked(),true);}
+ await view.tab.page.locator('input[name="whatsAppConsent"]').first().evaluate(e=>{e.parentElement.lastChild.textContent='Agree to a different purpose';});
+ const changed=await adapter.inspect(job,{tabId:view.tab.id});assert.equal(changed.form.fields.filter(f=>f.declineContactOption).length,1);
+ assert.ok(changed.form.fields.some(f=>f.label==='Manual control: Phone'));
+});

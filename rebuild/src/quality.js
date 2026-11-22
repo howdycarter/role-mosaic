@@ -102,26 +102,43 @@ function bindRequirement(requirement,facts){
   suggestedCapability:evidenceCapabilities[0],evidenceIds:ids,relatedEvidenceIds:related};
 }
 async function json(home,file,fallback){try{return JSON.parse(await boundedFile(path.join(home,file)))}catch(e){if(e.code==='ENOENT')return fallback;throw e}}
-export async function loadEvidence(home){
- const data=await json(home,'career-evidence.json',{sources:[],facts:[],caseStudies:[]}),issues=[],texts=new Map();
- for(const source of data.sources||[]){try{const b=await boundedFile(path.resolve(home,source.path));if(qualityDigest(b)!==source.sha256)throw Error('source hash changed');texts.set(source.id,b.toString('utf8'));}catch{issues.push('Missing or changed source: '+source.id);}}
+async function verifyEvidenceBundle(home,data){
+ const issues=[],texts=new Map(),sourceHashes={};
+ for(const source of data.sources||[]){try{const b=await boundedFile(path.resolve(home,source.path));if(qualityDigest(b)!==source.sha256)throw Error('source hash changed');texts.set(source.id,b.toString('utf8'));sourceHashes[source.id]=source.sha256;}catch{issues.push('Missing or changed source: '+source.id);}}
  const ids=new Set(),facts=[];
  for(const f of data.facts||[]){if(typeof f.id!=='string'||ids.has(f.id)||f.verified!==true||typeof f.quote!=='string'||!f.quote.trim()||f.text!==f.quote||!texts.get(f.sourceId)?.includes(f.quote)||!Array.isArray(f.tracks)||!f.tracks.every(t=>tracks.includes(t))||!Array.isArray(f.capabilities)){issues.push('Unverified, unsupported or duplicate fact: '+(f.id||'unknown'));continue;}ids.add(f.id);facts.push(f);}
  const caseStudies=(data.caseStudies||[]).filter(c=>{try{return c.id&&Array.isArray(c.tracks)&&c.tracks.every(t=>tracks.includes(t))&&c.evidenceIds?.length&&c.evidenceIds.every(id=>ids.has(id))&&new URL(c.url).protocol==='https:'&&!new URL(c.url).username&&!new URL(c.url).password}catch{return false}});
- const base={facts,caseStudies,issues,digest:qualityDigest({data,validSources:[...texts.keys()],validFacts:facts.map(f=>f.id)}),configured:(data.sources||[]).length>0,
-  sourceHashes:Object.fromEntries((data.sources||[]).filter(s=>texts.has(s.id)).map(s=>[s.id,s.sha256]))};
+ return {facts,caseStudies,issues,digest:qualityDigest({data,validSources:[...texts.keys()],validFacts:facts.map(f=>f.id)}),configured:(data.sources||[]).length>0,sourceHashes};
+}
+export async function loadEvidence(home){
+ const data=await json(home,'career-evidence.json',{sources:[],facts:[],caseStudies:[]});
+ const base=await verifyEvidenceBundle(home,data);
  const projections={};
  await Promise.all(tracks.map(async track=>{
   try{
-   const selection=await json(home,'evidence-projection-'+track+'.json',null);
-   if(selection===null)return;
+   const [selection,supplement]=await Promise.all([json(home,'evidence-projection-'+track+'.json',null),json(home,'track-evidence-'+track+'.json',null)]);
+   if(selection===null && supplement===null)return;
+   let scoped=base;
+   if(supplement){
+    const extra=await verifyEvidenceBundle(home,supplement);
+    // A track supplement may add verified facts. It cannot redefine an existing
+    // record, assign another track, or introduce new case-study destinations.
+    if(!extra.facts.length || extra.issues.length || (supplement.caseStudies||[]).length ||
+       !Array.isArray(supplement.sources) || new Set(supplement.sources.map(s=>s.id)).size!==supplement.sources.length ||
+       Object.keys(extra.sourceHashes).some(id=>Object.hasOwn(base.sourceHashes,id)) ||
+       extra.facts.some(f=>f.tracks.length!==1||f.tracks[0]!==track||base.facts.some(other=>other.id===f.id)))
+     throw Error('Invalid track-specific source or fact');
+    scoped={...base,facts:[...base.facts,...extra.facts],sourceHashes:{...base.sourceHashes,...extra.sourceHashes},digest:qualityDigest([base.digest,track,extra.digest])};
+   }
+   if(selection===null){projections[track]=scoped;return;}
    const expected=makeEvidenceProjection(base,track,selection.factIds,selection.caseStudyIds);
-   if(qualityDigest(selection)!==qualityDigest(expected))throw Error('Projection differs from verified evidence');
+   if(selection.version!==expected.version||selection.track!==track||selection.selectionSha256!==expected.selectionSha256 ||
+      Object.keys(selection).some(key=>!Object.hasOwn(expected,key)))throw Error('Projection differs from verified evidence');
    const extend=(rows,ids)=>rows.map(row=>ids.includes(row.id)&&!row.tracks.includes(track)?{...row,tracks:[...row.tracks,track]}:row);
-   projections[track]={...base,facts:extend(facts,expected.factIds),caseStudies:extend(caseStudies,expected.caseStudyIds),digest:qualityDigest([base.digest,expected])};
+   projections[track]={...scoped,facts:extend(scoped.facts,expected.factIds),caseStudies:extend(scoped.caseStudies,expected.caseStudyIds),digest:qualityDigest([scoped.digest,expected])};
   }catch{
    const reason='Track evidence selection needs verification';
-   projections[track]={...base,projectionError:reason,issues:[...issues,reason],digest:qualityDigest([base.digest,track,reason])};
+   projections[track]={...base,projectionError:reason,issues:[...base.issues,reason],digest:qualityDigest([base.digest,track,reason])};
   }
  }));
  return {...base,projections};

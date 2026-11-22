@@ -142,7 +142,7 @@ export function answerFor(field,profile,job) {
  if(/^e-?mail(?: address)?$/.test(key))return f.email;
  if(/^(phone|phone number|telephone)$/.test(key))return f.phone;
  if(/^preferred name$/.test(key))return f.preferredName;
- if(/^country(?: code)?$/.test(key))return f.country;
+ if(/^country(?: code)?$/.test(key) || key==='which country do you intend to work from?')return f.country;
  if(key==='location'&&!field.required)return undefined;
  if(key==='what location do you intend to work from?'&&f.city&&f.state&&f.country)return [f.city,f.state,f.country].join(', ');
  if(/^(city|current city|location \(city\)|current location|location)$/.test(key))return field.type==='select'&&f.city&&f.state&&f.country?[f.city,f.state,f.country].join(', '):f.city;
@@ -182,6 +182,7 @@ export function fillPlan(form,profile,{postingKey:scope,company,inboxAnswer,job,
   }
   if(value===undefined)value=discoveryAnswerFor(field,job);
   if(value===undefined||value===null||value===''){if(field.required)missing.push(field.label);continue;}
+  if(field.declineContactOption && value!==field.declineContactOption){missing.push('Manual action: '+field.label);continue;}
   if(field.type==='number'&&!Number.isFinite(Number(value))){missing.push('Numeric answer required: '+field.label);continue;}
   const consent=authorized?.kind==='privacy-consent'||(profile.answers||[]).find(a=>questionLabel(a.question)===questionLabel(field.label)&&a.verified&&['privacy-consent','application-attestation'].includes(a.kind)&&(!a.scopePostingKey||a.scopePostingKey===profile.scopePostingKey));
   const personalAgreement=/\b(?:I|you)\s+(?:(?:do|will|must|hereby)\s+)?agree\b|\b(?:do|will|would)\s+you\s+agree\b/i.test(field.label);

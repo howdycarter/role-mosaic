@@ -85,3 +85,15 @@ test('FDE is an opt-in target with scoped seniority and unchanged salary/locatio
  assert.equal(evaluate({...job,title:'Senior FDE',location:'Remote Europe'},fde).disposition,'review');
  assert.equal(evaluate({...job,title:'Senior FDE',compensation:{min:100000,currency:'USD',interval:'year'}},fde).disposition,'review');
 });
+
+test('Ashby can substantiate a single explicit annual US base salary when no provider tier is configured',async()=>{
+ const row={id:'123',jobUrl:'https://jobs.ashbyhq.com/example/123',title:'Director of Engineering',location:'US, Remote',
+  workplaceType:'Remote',isRemote:true,employmentType:'FullTime',compensation:{compensationTiers:[]},
+  descriptionPlain:'Compensation\n - Base salary range: $190,000 - $260,000 annually. The exact salary depends on experience.\nAdditional compensation: stock options.'};
+ const load=async override=>(await fetchBoard({type:'ashby',slug:'example'},async()=>Response.json({jobs:[{...row,...override}]})))[0].compensation;
+ const actual=await load({});assert.equal(actual.min,190000);assert.equal(actual.max,260000);assert.equal(actual.interval,'year');
+ for(const change of [{location:'Canada, Remote'},{employmentType:'Contract'},{descriptionPlain:row.descriptionPlain+'\nNY: $225,000–$290,000'},
+  {descriptionPlain:row.descriptionPlain.replace('annually','CAD annually')},{descriptionPlain:row.descriptionPlain.replace('annually','per month')},
+  {descriptionPlain:row.descriptionPlain.replace('annually','annually including commission')},{descriptionPlain:row.descriptionPlain.replace('Base salary','Total compensation')},
+  {compensation:{compensationTiers:[{components:[]}]}}])assert.equal(await load(change),null,JSON.stringify(change));
+});

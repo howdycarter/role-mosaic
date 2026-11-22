@@ -68,7 +68,7 @@ export async function prepareQualityPackets({home,jobIds,limit=15,matchesOnly=fa
   // Diversify the discovery shortlist; explicit selections remain exact.
   const company=String(job.company||'').toLowerCase();if(!jobIds&&(companies.get(company)||0)>=2)continue;companies.set(company,(companies.get(company)||0)+1);
   if(key)blockedPostings.add(key);
-  const packet={version:1,job:{id:job.id,company:job.company,title:job.title,location:job.location,url:job.url},submissionMode:'manual',searchDigest:qualityDigest(config),quality,proofPoints:evidence.facts.filter(f=>quality.evidenceIds.includes(f.id)),caseStudies:quality.caseStudies,evidenceIssues:evidence.issues};packet.id=qualityDigest(packet);packet.preparedAt=new Date().toISOString();
+  const packet={version:1,job:{id:job.id,company:job.company,title:job.title,location:job.location,url:job.url},submissionMode:'manual',searchDigest:qualityDigest(config),quality,proofPoints:evidenceForTrack(evidence,quality.track).facts.filter(f=>quality.evidenceIds.includes(f.id)),caseStudies:quality.caseStudies,evidenceIssues:evidenceForTrack(evidence,quality.track).issues};packet.id=qualityDigest(packet);packet.preparedAt=new Date().toISOString();
   await store.write(path.join('packets',packet.id+'.json'),packet);await writeFile(path.join(home,'packets',packet.id+'.html'),packetHtml(packet),{mode:0o600});packets.push(packet);if(packets.length>=limit)break;
  }
  const result={preparedAt:new Date().toISOString(),submissionMode:'manual',packets,evidenceIssues:evidence.issues};await store.write('quality-packets.json',result);return result;
@@ -82,5 +82,5 @@ export async function refreshPacket(home,packet,cached={}){
  const {id,preparedAt,...payload}=packet,changed=qualityDigest(payload)!==id||qualityDigest(quality)!==qualityDigest(packet.quality)||packet.searchDigest!==qualityDigest(config);
  const attempted=job&&(['applied','dismissed','rejected'].includes(job.status)||historyMatch(job,history)||ledger.some(a=>a.jobId===job.id||a.url===job.url));
  const stale=!job||changed||!!attempted;if(stale){quality.ready=false;quality.reasons.push('Regenerate this packet: its evidence, posting, résumé, review, search rules or application status changed');}
- return {...packet,job:job?{id:job.id,company:job.company,title:job.title,location:job.location,url:job.url}:packet.job,stale,quality,proofPoints:evidence.facts.filter(f=>quality.evidenceIds.includes(f.id)),caseStudies:quality.caseStudies,evidenceIssues:evidence.issues};
+ return {...packet,job:job?{id:job.id,company:job.company,title:job.title,location:job.location,url:job.url}:packet.job,stale,quality,proofPoints:evidenceForTrack(evidence,quality.track).facts.filter(f=>quality.evidenceIds.includes(f.id)),caseStudies:quality.caseStudies,evidenceIssues:evidenceForTrack(evidence,quality.track).issues};
 }

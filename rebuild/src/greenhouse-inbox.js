@@ -59,6 +59,10 @@ function question(field, form, posting) {
   if (nativeChoice ? !posting.board.startsWith('jobs.ashbyhq.com/') || !field.id : !supported.has(field.type)) return null;
   const label = normalize(field.label).replace(/\s*\*+$/, '').trim();
   const help = normalize(field.description || field.helpText || '');
+  if(nativeChoice && field.type==='radio-choice' && posting.postingOnly && field.declineContactOption &&
+    field.options?.includes(field.declineContactOption) && /^No - I do not consent to receiving (?:SMS text messages|WhatsApp messages)$/.test(field.declineContactOption)){
+    return {key:digest([field.id,label,help,field.options]),label,type:field.type,options:[field.declineContactOption],scopes:['posting']};
+  }
   if(caylentGenderQuestion(posting,field,form)){
     const purpose=caylentGenderPurpose;
     return {key:digest([purpose,label,field.id,field.options]),label,type:'select',options:field.options,scopes:['posting'],purpose};

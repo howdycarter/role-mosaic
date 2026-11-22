@@ -65,3 +65,21 @@ test('a track can use only selected verified claims and intact cases without exp
   await writeFile(source,'unverified');
   assert.equal(evidenceForTrack(await loadEvidence(home),'engineering').caseStudies.length,0);
 });
+
+test('independent track additions verify source bytes and quote text and cannot inject records into other tracks',async t=>{
+ const home=await mkdtemp(path.join(os.tmpdir(),'mosaic-supplement-'));t.after(()=>rm(home,{recursive:true,force:true}));
+ const file=path.join(home,'track-evidence-engineering.json'),proof='I changed a synthetic rendering test.';
+ await writeFile(path.join(home,'engineering.txt'),proof);
+ const baseline=await loadEvidence(home),fact={id:'local-check',sourceId:'engineering-local',tracks:['engineering'],capabilities:['test'],quote:proof,text:proof,verified:true};
+ const bundle={sources:[{id:'engineering-local',path:'engineering.txt',sha256:qualityDigest(proof)}],facts:[fact]};
+ await writeFile(file,JSON.stringify(bundle));
+ const loaded=await loadEvidence(home),engineering=evidenceForTrack(loaded,'engineering');
+ assert.deepEqual(engineering.facts,[fact]);assert.equal(evidenceForTrack(loaded,'product').digest,baseline.digest);assert.equal(loaded.facts.length,0);
+ for(const altered of [{...bundle,facts:[{...fact,tracks:['product']}]},{...bundle,facts:[{...fact,text:'invented'}]},
+  {...bundle,caseStudies:[{id:'not-allowed'}]},{...bundle,sources:[...bundle.sources,...bundle.sources]}]){
+  await writeFile(file,JSON.stringify(altered));const result=await loadEvidence(home);
+  assert.ok(evidenceForTrack(result,'engineering').projectionError);assert.deepEqual(result.facts,[]);
+ }
+ await writeFile(file,JSON.stringify(bundle));await writeFile(path.join(home,'engineering.txt'),'changed');
+ assert.ok(evidenceForTrack(await loadEvidence(home),'engineering').projectionError);
+});

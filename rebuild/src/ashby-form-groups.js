@@ -19,6 +19,23 @@ export function inspectAshbyGroups() {
     return {...(description ? {description} : {}), ...(policyLinks.length ? {policyLinks} : {})};
   };
   const groups = [];
+  // Ashby's telephone input can contain independent, named opt-ins. Keep the
+  // two decisions separate and expose only an explicit decline in the inbox.
+  for (const phone of document.querySelectorAll('.ashby-application-form-field-entry input[type="tel"][id]')) {
+    const entry=phone.closest('.ashby-application-form-field-entry');
+    if(!visible(phone)||!entry.innerText.includes('regarding your job application')||entry.querySelectorAll('input[type="tel"]').length!==1)continue;
+    const selector='.ashby-application-form-field-entry:has(input[type="tel"][id='+JSON.stringify(phone.id)+'])';
+    for(const [name,channel,medium] of [['smsConsent','SMS','SMS text messages'],['whatsAppConsent','WhatsApp','WhatsApp messages']]){
+      const childSelector='input[type="radio"][name='+JSON.stringify(name)+']';
+      const radios=[...entry.querySelectorAll(childSelector)].filter(visible);
+      const options=radios.map(r=>[...(r.labels||[])].map(l=>l.innerText.trim()).join(' '));
+      const decline='No - I do not consent to receiving '+medium;
+      if(radios.length!==2||!options.includes(decline)||!options.includes('Yes - I consent to receiving '+medium))continue;
+      groups.push({id:phone.id+'-'+name,selector,label:channel+' updates about this application',type:'radio-choice',required:true,
+        value:options[radios.findIndex(r=>r.checked)]||'',options,declineContactOption:decline,
+        contactControlSelector:selector+' '+childSelector,description:entry.innerText.replace(/\s+/g,' ').trim()});
+    }
+  }
   for (const entry of document.querySelectorAll('.ashby-application-form-field-entry[data-field-path]')) {
     if (!visible(entry)) continue;
     const label = entry.querySelector('label'), id = entry.getAttribute('data-field-path');

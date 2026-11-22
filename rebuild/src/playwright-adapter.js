@@ -119,13 +119,13 @@ export class PlaywrightApplicationAdapter extends CodexBrowserAdapter {
    }}
   }
   const ownUpload=this.uploads[job.id];if(ownUpload&&inspection.form.resume&&(await tab.page.locator('body').innerText()).includes(ownUpload.filename))inspection.form.resume.attached=true;
-  const unsupported=await tab.page.evaluate(()=>{
+  const unsupported=await tab.page.evaluate(contactSelectors=>{
    const visible=e=>e.getClientRects().length>0&&e.getBoundingClientRect().width>1&&getComputedStyle(e).visibility!=='hidden';
    const controls=[...document.querySelectorAll('input[type="radio"], [role="radiogroup"],button[role="combobox"], [role="checkbox"]')].filter(visible).filter(e=>!(e.matches('button[role="combobox"]')&&(e.closest('.ashby-application-form-field-entry[data-field-path]')?.querySelector('label')||e.closest('fieldset')?.querySelector('label.ashby-application-form-question-title')?.htmlFor))).filter(e=>!e.closest('fieldset.ashby-application-form-input-radio-group')?.querySelector('label.ashby-application-form-question-title'));
-   const labels=controls.map(e=>{const parent=e.closest('.ashby-application-form-field-entry[data-field-path]')||e.closest('fieldset,[class*="field"],[class*="question"]'),heading=parent?.querySelector('.ashby-application-form-question-title,legend,label');return {label:e.getAttribute('aria-label')||heading?.innerText||parent?.innerText||'Unsupported custom application control',required:parent?!!(e.required||e.getAttribute('aria-required')==='true'||/required/i.test(heading?.className||'')):true};});
+   const labels=controls.filter(e=>!contactSelectors.some(selector=>e.matches(selector))).map(e=>{const parent=e.closest('.ashby-application-form-field-entry[data-field-path]')||e.closest('fieldset,[class*="field"],[class*="question"]'),heading=parent?.querySelector('.ashby-application-form-question-title,legend,label');return {label:e.getAttribute('aria-label')||heading?.innerText||parent?.innerText||'Unsupported custom application control',required:parent?!!(e.required||e.getAttribute('aria-required')==='true'||/required/i.test(heading?.className||'')):true};});
    // Unlabelled visible inputs cannot safely disappear from required checks.
    return labels.filter((label,index)=>labels.findIndex(other=>other.label===label.label)===index);
-  });
+  },groups.map(group=>group.contactControlSelector).filter(Boolean));
   for(const item of unsupported)inspection.form.fields.push({id:'',label:'Manual control: '+item.label.slice(0,240),type:'manual',required:item.required,value:''});
   const requiredLabels=await tab.page.locator('label.ashby-application-form-question-title').evaluateAll(labels=>labels.filter(l=>l.getClientRects().length&&/required/i.test(l.className)).map(l=>l.innerText.trim()));
   const normalized=s=>s.replace(/[*:]/g,'').replace(/\s+/g,' ').trim();

@@ -330,6 +330,8 @@ test('legal and preferred name aliases use existing facts, while combined author
  assert.equal(answerFor({label:'Are you legally authorized to work in this location?',countryContext:'US',options},p),options[0]);
  assert.equal(answerFor({label:'Are you legally authorized to work in this location?',countryContext:'Canada',options},p),undefined);
  const field={label:'What location do you intend to work from?',type:'select',required:true};const plan=fillPlan({fields:[field]},p);assert.equal(plan.actions[0].value,'Austin, Texas, United States');assert.equal(field.locationKnown.stateCode,'TX');
+ assert.equal(answerFor({label:'Which country do you intend to work from?'},p),'United States');
+ assert.equal(answerFor({label:'Which country granted your security clearance?'},p),undefined);
 });
 
 test('complete verified employment history supports named prior-employer checks but never acquired-company or future-terms assumptions',()=>{

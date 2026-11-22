@@ -18,6 +18,18 @@ export function ashbySalary(compensation){
  const tierCeiling=salary.length>1?{lowestTierMaximum:Math.min(...salary.map(c=>c.maxValue))}:{};
  return {min,max,...tierCeiling,currency:'USD',interval:'year',evidence:'Employer Ashby API: bounds across published annual USD salary tiers. Applicant tier unverified.'};
 }
+// Some US employers publish a single explicit annual salary only in the job
+// description. An existing but ambiguous provider compensation tier takes priority.
+function ashbyDescriptionSalary(posting,location) {
+ if(posting.employmentType!=='FullTime'||!nationwideUSRemote(location)||posting.compensation?.compensationTiers?.length)return null;
+ const body=htmlText(htmlText(posting.descriptionPlain||posting.descriptionHtml||''));
+ const ranges=body.split(/\n/).filter(line=>/\$\s*[\d,.]+[kK]?\s*(?:[-–—]|to)\s*\$?\s*[\d,.]+/.test(line));
+ if(ranges.length!==1)return null;
+ const line=ranges[0].trim().replace(/^[-*•]\s*/,'');
+ if(!/^base salary range\s*:\s*(?:USD\s*)?\$[\d,]+\s*[-–—]\s*\$[\d,]+\s*(?:USD\s*)?(?:annually|per year|a year)\b/i.test(line) ||
+    /\b(?:CAD|AUD|SGD|NZD|OTE|including|commission|tier|zone|region|only|excluding|except)\b/i.test(line))return null;
+ return salaryFromText(line);
+}
 const usLocation=location=>(/\b(?:United States|USA|US)\b/i.test(location||'')||/\b[A-Z][a-z]+(?: [A-Z][a-z]+)*,?\s+(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b/.test(location||''))&&!/\bCanada|Europe|United Kingdom|Australia\b/i.test(location||'');
 const otherPeriod=/\b(?:hourly|monthly|weekly|daily|CAD|AUD|GBP|EUR)\b|per\s+(?:hour|month|week|day)\b/i;
 function separatedUsSalaryBand(raw) {
@@ -85,15 +97,16 @@ export async function fetchBoard(board, fetcher = fetch) {
   const seenAt = new Date().toISOString();
   const jobs = rows.filter(j => board.type !== 'ashby' || j?.isListed !== false).map(j => {
     const caylent = board.type === 'greenhouse' && caylentRemoteCandidate(board.slug, j);
+    const location=caylent ? 'Remote, United States' : listingLocation(board.type==='ashby'?ashbyLocation(j):typeof j.location === 'string' ? j.location : j.location?.name || j.categories?.location || '',j.descriptionPlain || j.content || j.descriptionHtml || j.description);
     return {
       company: board.company, title: j.title || j.text || '',
-      location: caylent ? 'Remote, United States' : listingLocation(board.type==='ashby'?ashbyLocation(j):typeof j.location === 'string' ? j.location : j.location?.name || j.categories?.location || '',j.descriptionPlain || j.content || j.descriptionHtml || j.description),
+      location,
       ...(board.type==='ashby' && j.secondaryLocations?.length ? {locationOptions:[j.location,...j.secondaryLocations.map(option=>option.location)]} : {}),
       url: employerPostingUrl(board.type,j.absolute_url || j.hostedUrl || j.jobUrl,j.id),
       source: `${board.type}/${board.slug}`, seenAt,
       description: j.content || j.descriptionPlain || j.descriptionHtml || j.description || '',
       sourceId: String(j.id),
-      compensation: board.type==='ashby'?ashbySalary(j.compensation):caylent?caylentAnnualBase(j.content):salaryFromText(j.content || j.descriptionPlain || j.descriptionHtml || ''),
+      compensation: board.type==='ashby'?(ashbySalary(j.compensation)||ashbyDescriptionSalary(j,location)):caylent?caylentAnnualBase(j.content):salaryFromText(j.content || j.descriptionPlain || j.descriptionHtml || ''),
     };
   });
   for(const job of jobs){
