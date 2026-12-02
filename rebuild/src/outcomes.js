@@ -1,3 +1,4 @@
+import {mailReport} from './application-mail.js';
 import { loadEvidence } from './quality.js';
 import { randomUUID } from 'node:crypto';
 import { ApplicationStore, digest, postingKey, samePosting } from './applications.js';
@@ -112,10 +113,10 @@ export function summarizeOutcomes(ledger, events, { now = new Date(), resumeSha2
     const attempts=ledger.filter(a=>confirmedAttempts.get(a.id)===key);
     const includedLinks=new Set(attempts.filter(a=>a.caseStudyUse==='included' && a.caseStudy).map(a=>a.caseStudy.url));
     const mixed=includedLinks.size>1 || includedLinks.size>0 && attempts.some(a=>a.caseStudyUse==='not-included');
-    const primary=attempts.find(a=>a.caseStudyUse==='included') || attempts.find(a=>a.source!=='imported receipt') || attempts[0];
-    const timeline=(byPosting.get(key)||[]).map(({stage,date,attribution})=>({stage,date,attribution}))
+    const primary=attempts.find(a=>a.caseStudyUse==='included') || attempts.find(a=>a.source!=='imported receipt' && a.source!=='employer email') || attempts.find(a=>a.source==='imported receipt') || attempts[0];
+    const timeline=(byPosting.get(key)||[]).map(({stage,date,attribution,reference})=>({stage,date,attribution,...(/^Gmail [a-f0-9]{6,32}$/i.test(reference||'')?{gmailId:reference.slice(6)}:{})}))
       .sort((a,b)=>a.date.localeCompare(b.date)||stages.indexOf(a.stage)-stages.indexOf(b.stage));
-    return {id:primary.id,company:primary.company,title:primary.title,url:primary.url,date:utcDay(new Date(receipt.time)),caseStudy:mixed?null:primary.caseStudy||null,
+    return {emailConfirmed:primary.source==='employer email',...(primary.source==='employer email'?{gmailId:primary.receipt.text.slice(6)}:{}),id:primary.id,company:primary.company,title:primary.title,url:primary.url,date:utcDay(new Date(receipt.time)),caseStudy:mixed?null:primary.caseStudy||null,
       caseStudyUse:mixed?'mixed':primary.caseStudyUse||'unknown',timeline};
   }).sort((a,b)=>b.date.localeCompare(a.date)||String(a.company).localeCompare(String(b.company)));
   const groups=new Map();
@@ -152,7 +153,7 @@ export async function recordOutcome(home, { attempt: id, stage, date, reference,
   }
   const store = new ApplicationStore(home);
   return store.lock(async () => {
-    const ledger = reportingLedger(await store.read('application-ledger.json', []), await store.read('history.json', []));
+    const {ledger} = await mailReport(store,await store.read('application-ledger.json', []), await store.read('history.json', []));
     const attempt = ledger.find(entry => entry.id === id);
     const receipt = confirmedReceipt(attempt);
     if (!receipt) throw Error('An exact attempt ID with a confirmed employer receipt is required');
@@ -196,7 +197,7 @@ export async function recordManualReceipt(home, {packetId, date, reference, incl
   const ledger=await store.read('application-ledger.json',[]);
   const history=await store.read('history.json',[]);
   const key=postingKey(job.url);
-  if(reportingLedger(ledger,history).some(a=>confirmedReceipt(a)?.key===key))return {recorded:false};
+  if((await mailReport(store,ledger,history)).ledger.some(a=>confirmedReceipt(a)?.key===key))return {recorded:false};
   const caseStudy=selected?{id:selected.id,title:selected.title||selected.id,url:selected.url}:null;
   ledger.push({id:randomUUID(),jobId:job.id,company:job.company,title:job.title,url:job.url,postingKey:key,status:'submitted',source:'manual receipt',
    submittedAt:date,day:date,createdAt:now.toISOString(),packetDigest:packetId,caseStudy,caseStudyUse:included===null?'unknown':included?'included':'not-included',resumeSha256,

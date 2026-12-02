@@ -1,6 +1,7 @@
 import {answerGreenhouseQuestion,forgetGreenhouseAnswer,readGreenhouseInbox} from './greenhouse-inbox.js';
 import {checkPacketQuestions,isHostedGreenhouseJob} from './manual-greenhouse-questions.js';
-import {confirmedReceipt,recordManualReceipt,recordOutcome,reportingLedger,summarizeOutcomes} from './outcomes.js';
+import {confirmedReceipt,recordManualReceipt,recordOutcome,summarizeOutcomes} from './outcomes.js';
+import {mailReport} from './application-mail.js';
 import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
@@ -68,8 +69,9 @@ const server=http.createServer(async(req,res)=>{
    const evidence=await loadEvidence(home);
    quality.packets=await Promise.all(quality.packets.map(p=>refreshPacket(home,p,{jobs,config,history,ledger:applicationLedger,evidence})));
    const lookup=createHistoryLookup(history);
-   const outcomes=summarizeOutcomes(reportingLedger(applicationLedger,history),await read('application-outcomes.json',[]));
-   return send(200,{outcomes,portfolioChoices:evidence.caseStudies.map(({id,title,url})=>({id,title:title||id,url})),discovery:await read('discovery-state.json',null),jobs:jobs.map(({description,...j})=>({...j,track:roleTrack(j.title),fit:evaluate(j,config),previous:!!lookup(j)})).sort((a,b)=>
+   const report=await mailReport({read},applicationLedger,history);
+   const outcomes=summarizeOutcomes(report.ledger,report.events);
+   return send(200,{outcomes,mail:report.mail,portfolioChoices:evidence.caseStudies.map(({id,title,url})=>({id,title:title||id,url})),discovery:await read('discovery-state.json',null),jobs:jobs.map(({description,...j})=>({...j,track:roleTrack(j.title),fit:evaluate(j,config),previous:!!lookup(j)})).sort((a,b)=>
     Number(b.listingState!=='unlisted')-Number(a.listingState!=='unlisted') ||
     Number(b.fit.disposition==='match')-Number(a.fit.disposition==='match') ||
     b.fit.score-a.fit.score || Number(a.previous)-Number(b.previous) ||

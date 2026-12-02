@@ -1,3 +1,4 @@
+import {mailReport} from './application-mail.js';
 import { researchShortlist } from './shortlist.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import { scanBoards, discoveryMessage } from './discovery.js';
 import { evaluate, createHistoryLookup } from './core.js';
 import { initialize, connectNotion, attachResume, options } from './onboarding.js';
 import { importCareer, renderCareer } from './career.js';
-import { recordOutcome, reportingLedger, summarizeOutcomes } from './outcomes.js';
+import { recordOutcome, summarizeOutcomes } from './outcomes.js';
 import { ApplicationStore, approveResume, configureApplications } from './applications.js';
 import {prepareQualityPackets,registerTrackResume,initializeQuality,recordRoleReview} from './packets.js';
 const [cmd='help',...args] = process.argv.slice(2);
@@ -73,8 +74,8 @@ async function main() {
  } else if(cmd==='outcomes') {
   const opts=options(args,['resume-sha256']);
   if(opts['resume-sha256']&&!/^[a-f0-9]{64}$/.test(opts['resume-sha256']))throw Error('Provide a full SHA-256 résumé digest');
-  const [ledger,events]=await Promise.all([read('application-ledger.json',[]),read('application-outcomes.json',[])]);
-  console.log(JSON.stringify(summarizeOutcomes(reportingLedger(ledger,await read('history.json',[])),events,{resumeSha256:opts['resume-sha256']}),null,2));
+  const {ledger,events}=await mailReport({read},await read('application-ledger.json',[]),await read('history.json',[]));
+  console.log(JSON.stringify(summarizeOutcomes(ledger,events,{resumeSha256:opts['resume-sha256']}),null,2));
  } else if(cmd==='applications') {
   const ledger=await read('application-ledger.json',[]),plan=await read('application-plan.json',{packets:[],held:[]});
   const totals=summarizeOutcomes(ledger,[]);
