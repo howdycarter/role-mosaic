@@ -9,12 +9,14 @@ import { recordManualReceipt, recordOutcome, reportingLedger, summarizeOutcomes 
 
 const base='https://example.invalid';
 const sample=(id,terms,defaults=[])=>({id,title:id,url:base+'/'+id,tracks:['fde'],evidenceIds:['fact'],keywords:terms,defaultTracks:defaults});
-const evidence={facts:[{id:'fact',tracks:['fde']}],caseStudies:[sample('operations',['incident recovery'],['fde']),sample('search',['retrieval','ai'])]};
+const evidence={facts:[{id:'fact',tracks:['fde']}],caseStudies:[sample('operations',['incident recovery'],['fde']),sample('search',['retrieval','retrieval tools','ai'])]};
 test('one role-specific, verified link in the packet and the actual portfolio field',()=>{
  const job={title:'Forward Deployed Engineer',description:'Build retail retrieval tools.'};
  const selected=selectCaseStudy(job,evidence);
  assert.equal(selected.id,'search');
  assert.equal(selectCaseStudy({...job,description:'Retail systems'},evidence).id,'operations');
+ assert.equal(selectCaseStudy({...job,description:'&lt;p&gt;Benefits&lt;/p&gt;&lt;p&gt;AI and retrieval learning budget&lt;/p&gt;'},evidence).id,'operations');
+ assert.equal(selectCaseStudy({...job,description:'Benefits\nAI learning budget\nResponsibilities\nBuild retrieval tools.'},evidence).id,'search');
  assert.equal(selectCaseStudy(job,{...evidence,facts:[]}),null);
  const form={fields:[{label:'Portfolio URL',type:'url'},{label:'GitHub',type:'url'}],resume:{},submit:{}};
  const plan=fillPlan(form,{selectedCaseUrl:selected.url,facts:{website:base,github:base+'/git'}});

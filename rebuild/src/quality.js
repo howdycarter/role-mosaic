@@ -61,8 +61,13 @@ function normalizedWords(value) {
 export function selectCaseStudy(job, evidence) {
  const track=roleTrack(job.title || '');
  const usable=new Set(evidence.facts.filter(f=>f.tracks.includes(track)).map(f=>f.id));
- const roleLines=htmlText(job.description||'').split(/\n+/).filter(line=>
-  !/equal opportunity|reasonable accommodations?|our hiring process|our recruiting (?:team|process)|applicants (?:will be|are) considered|during (?:the|our) interview process/i.test(line));
+ let benefits=false;
+ const roleLines=htmlText(htmlText(job.description||'')).split(/\n+/).filter(raw=>{
+  const line=raw.trim();
+  if(/^(?:what you(?:’|')ll do|what you.will do|responsibilities|requirements|qualifications|about (?:the|this) role|what we.re looking for|your (?:impact|role)|who you are)\b/i.test(line))benefits=false;
+  if(/^(?:our |your )?(?:benefits|perks|total rewards|compensation(?: and benefits)?|equal (?:employment )?opportunity)(?:\b.{0,45})?[:.!]?$/i.test(line))benefits=true;
+  return !benefits && !/equal opportunity|reasonable accommodations?|our hiring process|our recruiting (?:team|process)|applicants (?:will be|are) considered|during (?:the|our) interview process|total rewards|employer contributions?|health (?:insurance|coverage)|dental (?:and |or )?vision|compensation package|medical,? dental|401\(?k\)?|benefits (?:include|below)|paid (?:parental )?leave/i.test(line);
+ });
  const title=normalizedWords(job.title), description=normalizedWords(roleLines.join(' '));
  const candidates=evidence.caseStudies.filter(c=>c.tracks.includes(track)&&c.evidenceIds.every(id=>usable.has(id)));
  const ranked=candidates.map(c=>{
@@ -75,7 +80,8 @@ export function selectCaseStudy(job, evidence) {
    else if(description.includes(phrase)){score+=weight;matched.push(term);}
   }
   const preferred=c.defaultTracks?.includes(track)===true;
-  return {c,score,matched,preferred};
+  // A lone generic word in the description is weaker than the track's primary example.
+  return {c,score:score+(preferred?2:0),matched,preferred};
  }).sort((a,b)=>b.score-a.score || Number(b.preferred)-Number(a.preferred) || a.c.id.localeCompare(b.c.id));
  if(!ranked.length)return null;
  const {c,matched}=ranked[0];

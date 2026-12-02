@@ -82,7 +82,7 @@ function inspectionSalary(inspection,state){
 export function formDigest(form) {
  return digest({fields:form.fields.map(({label,type,required})=>({label,type,required})),resume:form.resume?.label,submit:form.submit?.label});
 }
-const portfolioField = label => /^(?:(?:personal |professional |online |design )?(?:website|portfolio)(?: (?:link|url))?|website\s*\/\s*portfolio|portfolio\s*\/\s*website|case study (?:url|link)|link to (?:your |a )?(?:portfolio|case study))$/i.test(questionLabel(label));
+const portfolioField = label => /^(?:(?:personal |professional |online |design )?(?:website|portfolio|portfolio website)(?: (?:link|url))?|website\s*\/\s*portfolio|portfolio\s*\/\s*website|(?:case study|work sample) (?:url|link)|link to (?:your |a )?(?:portfolio|case study|work sample))$/i.test(questionLabel(label));
 export function answerFor(field,profile) {
  const label=questionLabel(field.label),key=label.toLowerCase(),f=profile.facts;
  const eligible=(profile.answers||[]).filter(a=>questionLabel(a.question)===label&&a.verified===true&&(!a.scopePostingKey||a.scopePostingKey===profile.scopePostingKey));
