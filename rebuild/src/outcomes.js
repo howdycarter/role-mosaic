@@ -110,17 +110,19 @@ export function summarizeOutcomes(ledger, events, { now = new Date(), resumeSha2
   }
   const applications=Array.from(postings,([key,receipt])=>{
     const attempts=ledger.filter(a=>confirmedAttempts.get(a.id)===key);
+    const includedLinks=new Set(attempts.filter(a=>a.caseStudyUse==='included' && a.caseStudy).map(a=>a.caseStudy.url));
+    const mixed=includedLinks.size>1 || includedLinks.size>0 && attempts.some(a=>a.caseStudyUse==='not-included');
     const primary=attempts.find(a=>a.caseStudyUse==='included') || attempts.find(a=>a.source!=='imported receipt') || attempts[0];
     const timeline=(byPosting.get(key)||[]).map(({stage,date,attribution})=>({stage,date,attribution}))
       .sort((a,b)=>a.date.localeCompare(b.date)||stages.indexOf(a.stage)-stages.indexOf(b.stage));
-    return {id:primary.id,company:primary.company,title:primary.title,date:utcDay(new Date(receipt.time)),caseStudy:primary.caseStudy||null,
-      caseStudyUse:primary.caseStudyUse||'unknown',timeline};
+    return {id:primary.id,company:primary.company,title:primary.title,url:primary.url,date:utcDay(new Date(receipt.time)),caseStudy:mixed?null:primary.caseStudy||null,
+      caseStudyUse:mixed?'mixed':primary.caseStudyUse||'unknown',timeline};
   }).sort((a,b)=>b.date.localeCompare(a.date)||String(a.company).localeCompare(String(b.company)));
   const groups=new Map();
   for(const app of applications){
     const included=app.caseStudyUse==='included' && app.caseStudy;
-    const key=included?app.caseStudy.url:app.caseStudyUse==='not-included'?'not-included':'unknown';
-    const group=groups.get(key)||{label:included?app.caseStudy.title:key==='unknown'?'Case study unknown':'Case study not included',applications:0,invitations:0,interviews:0,offers:0,hires:0};
+    const key=included?app.caseStudy.url:app.caseStudyUse;
+    const group=groups.get(key)||{label:included?app.caseStudy.title:key==='unknown'?'Case study unknown':key==='mixed'?'Different case studies across submissions':'Case study not included',applications:0,invitations:0,interviews:0,offers:0,hires:0};
     group.applications++;
     const observed=new Set(app.timeline.filter(e=>e.attribution!=='prior-contact').map(e=>e.stage));
     if(observed.has('interview-invite'))group.invitations++;

@@ -61,7 +61,9 @@ function normalizedWords(value) {
 export function selectCaseStudy(job, evidence) {
  const track=roleTrack(job.title || '');
  const usable=new Set(evidence.facts.filter(f=>f.tracks.includes(track)).map(f=>f.id));
- const title=normalizedWords(job.title), description=normalizedWords(job.description);
+ const roleLines=htmlText(job.description||'').split(/\n+/).filter(line=>
+  !/equal opportunity|reasonable accommodations?|our hiring process|our recruiting (?:team|process)|applicants (?:will be|are) considered|during (?:the|our) interview process/i.test(line));
+ const title=normalizedWords(job.title), description=normalizedWords(roleLines.join(' '));
  const candidates=evidence.caseStudies.filter(c=>c.tracks.includes(track)&&c.evidenceIds.every(id=>usable.has(id)));
  const ranked=candidates.map(c=>{
   let score=0; const matched=[];

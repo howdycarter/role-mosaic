@@ -4,6 +4,7 @@
 #inboxList :is(input,select,textarea){box-sizing:border-box;display:block;max-width:100%;min-width:0;width:min(100%,38rem);margin-top:4px}
 #inboxList textarea{font:inherit;padding:10px;border:1px solid #b5c5bc;border-radius:7px}
 #inboxList button:disabled{opacity:.6}
+#outcomeRows{max-height:26rem;overflow:auto}#outcomeRows article{margin:8px 0}#outcomeRows h3{margin-top:0}
 </style><script src="/inbox.js" defer></script>
 <header><div><small>YOUR EXPERIENCE. YOUR NEXT MOVE.</small><h1>RoleMosaic</h1></div><button id="refresh">Refresh job boards</button></header>
 <div class="panel"><strong id="summary">Loading your search…</strong><p id="rules"></p><p id="gate"></p><p id="discoveryState"></p></div>
@@ -71,7 +72,8 @@ function renderOutcomeRows(){
   if(filter==='none'&&app.timeline.length || filter!=='none'&&filter!=='all'&&!app.timeline.some(e=>e.stage===filter))continue;
   const row=el('article','');row.append(el('h3',app.company+' · '+app.title),el('p','Submitted '+app.date));
   if(app.caseStudy){const label=el('p',app.caseStudyUse==='included'?'Included case study: ':'Selected case study (inclusion unconfirmed or unavailable): ');label.append(caseLink(app.caseStudy));row.append(label);}
-  else row.append(el('p','Case study unknown'));
+  else row.append(el('p',app.caseStudyUse==='mixed'?'Different materials recorded for this posting':app.caseStudyUse==='not-included'?'Case study not included':'Case study unknown'));
+  const posting=el('a','Open employer posting');posting.href=app.url;posting.target='_blank';posting.rel='noreferrer noopener';row.append(posting);
   row.append(el('p',app.timeline.map(e=>e.date+' '+stages[e.stage]+(e.attribution==='prior-contact'?' (prior contact)':'')).join(' · ')||'No employer response recorded'));
   const record=el('button','Record employer response');
   record.onclick=()=>{const form=$('outcomeForm');form.closest('details').open=true;$('outcomeAttempt').value=app.id;$('outcomeStage').focus();};
