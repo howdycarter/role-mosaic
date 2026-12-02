@@ -20,6 +20,7 @@
 <div id="caseTotals"></div><details id="application-outcomes" open><summary>Application outcomes</summary>
 <label>Show <select id="stageFilter"><option value="all">All confirmed applications</option><option value="interview-invite">Interview invitations</option><option value="interview">Interviews held</option><option value="offer">Offers</option><option value="hired">Hires</option><option value="none">No response recorded</option></select></label>
 <p id="mailSync"></p><section id="unlinkedHiring" hidden><h3>Employer activity awaiting a posting link</h3><div id="unlinkedRows"></div></section><details id="uncertainMail" hidden><summary>Applications awaiting confirmation</summary><div id="uncertainList"></div></details><details id="mailReview" hidden><summary>Emails needing review</summary><div id="mailItems"></div></details>
+<details id="reviewHistory" hidden><summary>Reviewed email matches</summary><div id="reviewDecisions"></div></details>
 <div id="outcomeRows"></div></details>
 <details><summary>Record a confirmed application from outside Mosaic</summary><form id="externalReceipt">
 <label>Company <input name="company" required maxlength="240"></label><label>Role <input name="title" required maxlength="240"></label>
@@ -117,6 +118,14 @@ function renderOutcomes(){
   }
   externalRows.append(row);
  }
+ const decisions=(mail.reviewed||[]).filter(d=>d.scope!=='unresolved');
+ $('reviewHistory').hidden=!decisions.length;
+ const decisionsList=$('reviewDecisions');decisionsList.replaceChildren();
+ for(const d of decisions){
+  const label=d.scope==='posting'?'Matched posting':'Matched role';
+  const row=el('p',d.date+' · '+d.company+' · '+d.title+' · '+label+'. '+d.reason+' ');
+  row.append(emailLink(d.id,'Open email'));decisionsList.append(row);
+ }
  const uncertain=mail.unresolved||[];
  $('uncertainMail').hidden=!uncertain.length;$('uncertainList').replaceChildren(...uncertain.map(a=>el('p',a.company+' · '+a.title)));
  if(mail.lastSuccess && Date.now()-Date.parse(mail.lastSuccess)>75*60*1000)$('mailSync').append(' Email check overdue.');
@@ -165,7 +174,7 @@ async function refreshOutcomeView(){
   const response=await fetch('/api/application-outcomes');
   if(!response.ok)return;
   const update=await response.json();
-  if(update.mail.lastSuccess===state.mail.lastSuccess && update.mail.error===state.mail.error)return;
+  if(update.mail.lastSuccess===state.mail.lastSuccess && update.mail.error===state.mail.error && update.mail.lastReviewed===state.mail.lastReviewed)return;
   Object.assign(state,update);
   renderOutcomes();
  }finally{refreshingMail=false;}

@@ -73,3 +73,36 @@ test('a documented earlier recruiting contact stays outside the conversion cohor
  assert.equal(summarizeOutcomes(report.ledger,report.events,{now:new Date('2026-06-01')}).priorContact,1);
  assert.deepEqual(assessMail({...m,subject:'Re: Interview Confirmation - Director of Design',text:'Your interview at Example Labs has been cancelled.'},t)?.stages||[],[]);
 });
+
+test('reviewed receipts, role evidence and unresolved reasons survive an inbox backfill',async()=>{
+ const {applyMailReview}=await import('../src/mail-review.js');
+ const dir=await mkdtemp(path.join(tmpdir(),'mosaic-reviewed-'));
+ try {
+  const store=new ApplicationStore(dir);
+  const messages=['fedcba001','fedcba002','fedcba003'].map(id=>({...m,id,text:'Thank you for applying.'}));
+  const original={matches:[],review:messages.map(({id,date})=>({id,date,companies:[a.company],reason:'Posting needs review'}))};
+  await store.write('application-email.json',original);
+  const decisions=messages.map(({id,thread,date,domain})=>({id,thread,date,domain,queueCompany:a.company,company:a.company,title:a.title,scope:'posting',url:a.url,receipt:true,stages:[],reason:'Archived posting receipt and sender match.'}));
+  const [exact,role,ambiguous]=decisions;
+  Object.assign(role,{scope:'role',stages:['rejected']});delete role.url;
+  Object.assign(ambiguous,{scope:'unresolved',receipt:false,reason:'Two openings share the receipt subject.'});delete ambiguous.url;
+  const input={decisions,postings:[{company:a.company,title:a.title,url:a.url,date:m.date,receiptId:exact.id}]};
+  assert.deepEqual(await applyMailReview(store,input,{preview:true}),{reviewed:3,open:1});
+  assert.deepEqual(await store.read('application-email.json'),original);
+  await assert.rejects(applyMailReview(store,{...input,decisions:[exact,{...role,id:'bad'},ambiguous]}));
+  await assert.rejects(applyMailReview(store,{decisions:[exact]}),/known application/);
+  assert.deepEqual(await store.read('application-email.json'),original);
+  await applyMailReview(store,input);
+  const saved=await store.read('application-email.json');
+  await applyMailReview(store,input);
+  assert.deepEqual(await store.read('application-email.json'),saved);
+  await receiveBatch(store,messages,{});
+  const report=await mailReport(store,[],[]);
+  assert.equal(report.mail.reviewed.length,3);
+  assert.equal(report.mail.review.length,1);
+  assert.equal(report.mail.review[0].reason,ambiguous.reason);
+  assert.equal(report.mail.roleOnly[0].timeline[0].stage,'rejected');
+  assert.equal(summarizeOutcomes(report.ledger,report.events).confirmed,1);
+  assert.deepEqual(await store.read('application-ledger.json',[]),[]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

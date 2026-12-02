@@ -27,7 +27,8 @@ function dateOf(a) {return a.submittedAt || a.finalActionAt || a.createdAt;}
 function key(raw) {try{return postingKey(raw);}catch{return '';}}
 export async function withArchivedReceipts(store,native) {
  const known=new Set(native.filter(confirmedReceipt).map(a=>key(a.url)));
- const archive=await store.read('application-mail-archive.json',[]);
+ const state=await store.read('application-email.json',{});
+ const archive=[...await store.read('application-mail-archive.json',[]),...(state.reviewedPostings||[])];
  return [...native,...archive.filter(a=>confirmedReceipt(a)&&!known.has(key(a.url)))];
 }
 export function targets(native, history, config={}) {
@@ -153,14 +154,19 @@ export async function receiveBatch(store, messages, config) {
   const native=await withArchivedReceipts(store,await store.read('application-ledger.json',[])), history=await store.read('history.json',[]);
   const postings=targets(native,history,config), evidence=await store.read('application-email.json',{matches:[],review:[]});
   const found=new Map(evidence.matches.map(m=>[m.id,m])), review=new Map(evidence.review.map(m=>[m.id,m]));
+  const reviewed=new Map((evidence.reviewed||[]).map(d=>[d.id,d]));
   for(const m of messages.sort((a,b)=>a.date.localeCompare(b.date))){
+   const prior=reviewed.get(m.id);
+   if(prior && prior.scope!=='unresolved')continue;
    const result=assessMail(m,postings,history,[...found.values()]);
+   if(prior && (!result || result.review || result.key.startsWith('role:')))continue;
+   if(prior)reviewed.delete(m.id);
    found.delete(m.id);review.delete(m.id);
    if(!result)continue;
    if(result.review)review.set(m.id,result);
    else {found.set(m.id,result);review.delete(m.id);}
   }
-  await store.write('application-email.json',{...evidence,matches:[...found.values()],review:[...review.values()]});
+  await store.write('application-email.json',{...evidence,reviewed:[...reviewed.values()],matches:[...found.values()],review:[...review.values()]});
  });
 }
 export async function mailReport(store,native,history){
@@ -175,5 +181,5 @@ export async function mailReport(store,native,history){
  const pending=(evidence.matches||[]).filter(m=>!m.key.startsWith('role:')&&!confirmed.has(m.key)&&m.stages.length).map(m=>({id:m.id,date:m.date,companies:[native.find(a=>key(a.url)===m.key)?.company||'Tracked employer'],reason:'Employer response found. Application receipt needs review'}));
  const unresolved=targets(native,history).filter(t=>!confirmed.has(t.key)).map(({company,title,url})=>({company,title,url}));
  return {ledger:reportingLedger([...native,...rows],history),events:[...await store.read('application-outcomes.json',[]),...events],
-  mail:{mailbox:config.mailbox,roleOnly,lastSuccess:evidence.lastSuccess||null,lastAttempt:evidence.lastAttempt||null,error:evidence.error||null,unresolved,review:[...(evidence.review||[]),...pending]}};
+  mail:{mailbox:config.mailbox,roleOnly,lastReviewed:evidence.lastReviewed||null,lastSuccess:evidence.lastSuccess||null,lastAttempt:evidence.lastAttempt||null,error:evidence.error||null,unresolved,reviewed:(evidence.reviewed||[]).map(({id,scope,company,title,url,date,reason,receipt,stages})=>({id,scope,company,title,url,date,reason,receipt,stages})),review:[...(evidence.review||[]),...pending]}};
 }

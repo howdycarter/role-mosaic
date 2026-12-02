@@ -1,3 +1,4 @@
+import {applyMailReview} from '../../rebuild/src/mail-review.js';
 import {home} from '../../rebuild/src/store.js';
 import {ApplicationStore,digest} from '../../rebuild/src/applications.js';
 import {targets,receiveBatch,ats,hiringConfig,withArchivedReceipts} from '../../rebuild/src/application-mail.js';
@@ -14,7 +15,8 @@ if(action==='manifest'){
 }else{
  const input=[];for await(const data of process.stdin)input.push(data);
  const data=JSON.parse(Buffer.concat(input).toString());
- if(action==='batch')await receiveBatch(store,data,config);
+ if(action==='review'||action==='review-preview')console.log(JSON.stringify(await applyMailReview(store,data,{preview:action==='review-preview'})));
+ else if(action==='batch')await receiveBatch(store,data,config);
  else if(['start','success','error'].includes(action))await store.lock(async()=>{
   const state=await store.read('application-email.json',{matches:[],review:[]});
   if(action==='start')state.lastAttempt=data.at;
