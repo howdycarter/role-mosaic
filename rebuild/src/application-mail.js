@@ -19,10 +19,17 @@ function signals(message) {
  const text = (message.subject+'\n'+message.text).replace(/[’‘]/g,"'").split(/(?:^|\n)\s*(?:>|On .{3,230}wrote:|-{2,}\s*(?:Original Message|Forwarded message))/im)[0];
  // Conditional descriptions of the recruiting process are not observed milestones.
  const clauses = text.split(/(?:\n+|(?<=[.!?])\s+)/).filter(s=>!/(?:\bif\b|\bshould (?:we|you)\b|\bmay (?:be|receive)\b|\b(?:cancelled|canceled|rescind(?:ed)?)\b)/i.test(s));
- return {receipt:clauses.some(s=>receipt.test(s)),stages:rules.filter(([,r])=>clauses.some(s=>r.test(s))).map(([stage])=>stage)};
+ const cancelled=/\b(?:cancel(?:led|ed|lation)|rescind(?:ed)?)\b/i.test(text);
+ const stages=rules.filter(([stage,r])=>!(cancelled&&['interview-invite','offer','hired'].includes(stage))&&clauses.some(s=>r.test(s))).map(([stage])=>stage);
+ return {receipt:clauses.some(s=>receipt.test(s)),stages};
 }
 function dateOf(a) {return a.submittedAt || a.finalActionAt || a.createdAt;}
 function key(raw) {try{return postingKey(raw);}catch{return '';}}
+export async function withArchivedReceipts(store,native) {
+ const known=new Set(native.filter(confirmedReceipt).map(a=>key(a.url)));
+ const archive=await store.read('application-mail-archive.json',[]);
+ return [...native,...archive.filter(a=>confirmedReceipt(a)&&!known.has(key(a.url)))];
+}
 export function targets(native, history, config={}) {
  const postings = new Map();
  for (const a of reportingLedger(native,history)){
@@ -35,7 +42,8 @@ export function targets(native, history, config={}) {
   const titles=[a.title,...(config.titles?.[k]||[])].map(norm);
   const comparable=titles.flatMap(title=>(config.catalog?.[company+'|'+title]||[]));
   const duplicateTitle=comparable.some(other=>other!==k);
-  return {key:k,duplicateTitle,company:a.company,title:a.title,url:a.url,since:dateOf(a).slice(0,10),aliases,titles,domains:config.employers?.[company]?.domains||[]};
+  const prior=config.priorContact?.[k];
+  return {key:k,duplicateTitle,priorContact:!!prior,company:a.company,title:a.title,url:a.url,since:prior?.since||dateOf(a).slice(0,10),aliases,titles,domains:config.employers?.[company]?.domains||[]};
  });
  const roleOnly=(config.roleOnly||[]).map(r=>({key:'role:'+norm(r.company)+'/'+norm(r.title),company:r.company,title:r.title,since:r.since,
   aliases:[norm(r.company)],titles:[norm(r.title)],domains:r.domains||[],roleOnly:true}));
@@ -91,7 +99,7 @@ export function assessMail(m, postings, history=[], bindings=[]) {
  const signal=signals(m);
  const eligible=postings.filter(t=>t.since<=m.date);
  const urls=String(m.text).match(/https:\/\/[^\s<>"\]]+/g)||[];
- const bound=new Set(bindings.filter(b=>b.thread===m.thread && b.domain===m.domain && b.date<=m.date).map(b=>b.key));
+ const bound=new Set(bindings.filter(b=>b.id!==m.id && b.thread===m.thread && b.domain===m.domain && b.date<=m.date).map(b=>b.key));
  const company=eligible.filter(t=>(ats.some(d=>under(m.domain,d))||t.domains.some(d=>under(m.domain,d))) && employerMatch(m,t));
  const threaded=eligible.filter(t=>bound.size===1&&bound.has(t.key));
  const pool=[...new Map([...company,...threaded].map(t=>[t.key,t])).values()];
@@ -105,10 +113,9 @@ export function assessMail(m, postings, history=[], bindings=[]) {
  const anchored=company.filter(t=>claimed.size===1 && claimed.has(t.key));
  const named=pool.filter(t=>t.titles.some(title=>titleMatch(m,title))&&!conflictingTitle(m,t,history));
  const exact=direct.length?direct:anchored.length?anchored:named;
- const conflict=!direct.length && !anchored.length && exact.length===1 && bound.size && !bound.has(exact[0].key);
  // Gmail sometimes groups several openings under the same generic receipt subject.
  // Never use a thread by itself to turn a fresh application acknowledgement into a match.
- let match=!conflict && exact.length===1 && (!claimed.size || (claimed.size===1 && claimed.has(exact[0].key))) ? exact[0] : null;
+ let match=exact.length===1 && (!claimed.size || (claimed.size===1 && claimed.has(exact[0].key))) ? exact[0] : null;
  if(match?.duplicateTitle && !direct.length && !anchored.length){
   match={...match,key:'role:'+norm(match.company)+'/'+norm(match.title),roleOnly:true};
  }
@@ -119,7 +126,7 @@ export function assessMail(m, postings, history=[], bindings=[]) {
  const explicit=[...String(m.text).matchAll(/(?:application for|interest in|applying for|to apply for) (?:our |the )([^.!?\n]{3,150}?) (?:role|position)\b/gi)].map(v=>norm(v[1]));
  if(!match && explicit.length && !pool.some(t=>t.titles.some(title=>explicit.some(e=>e===title || e.split(' ').filter(w=>w.length>3&&title.split(' ').includes(w)).length>=Math.max(2,Math.min(e.split(' ').length,title.split(' ').length)-1)))))return null;
  if(!match||!signal.receipt&&!signal.stages.length)return {review:true,id:m.id,date:m.date,companies:[...new Set(pool.map(t=>t.company))],reason:match?'Stage needs review':'Posting needs review'};
- return {id:m.id,thread:m.thread,date:m.date,domain:m.domain,key:match.key,...(match.roleOnly?{company:match.company,title:match.title}:{}),receipt:signal.receipt,stages:signal.stages};
+ return {id:m.id,thread:m.thread,date:m.date,domain:m.domain,key:match.key,...(match.priorContact?{attribution:'prior-contact'}:{}),...(match.roleOnly?{company:match.company,title:match.title}:{}),receipt:signal.receipt,stages:signal.stages};
 }
 export function mailProjection(evidence, native, history) {
  const tracked=targets(native,history), rows=[],events=[], mailKeys=new Set();
@@ -136,19 +143,19 @@ export function mailProjection(evidence, native, history) {
  }
  for(const m of evidence?.matches||[]){
   const a=confirmed.get(m.key);
-  if(!a||m.date<dateOf(a).slice(0,10))continue;
-  for(const stage of m.stages)events.push({attemptId:a.id,postingKey:m.key,stage,date:m.date,reference:'Gmail '+m.id,attribution:'same-posting'});
+  if(!a||(m.date<dateOf(a).slice(0,10)&&m.attribution!=='prior-contact'))continue;
+  for(const stage of m.stages)events.push({attemptId:a.id,postingKey:m.key,stage,date:m.date,reference:'Gmail '+m.id,attribution:m.attribution||'same-posting'});
  }
  return {rows,events,confirmed};
 }
 export async function receiveBatch(store, messages, config) {
  return store.lock(async()=>{
-  const native=await store.read('application-ledger.json',[]), history=await store.read('history.json',[]);
+  const native=await withArchivedReceipts(store,await store.read('application-ledger.json',[])), history=await store.read('history.json',[]);
   const postings=targets(native,history,config), evidence=await store.read('application-email.json',{matches:[],review:[]});
   const found=new Map(evidence.matches.map(m=>[m.id,m])), review=new Map(evidence.review.map(m=>[m.id,m]));
   for(const m of messages.sort((a,b)=>a.date.localeCompare(b.date))){
-   if(found.has(m.id))continue;
    const result=assessMail(m,postings,history,[...found.values()]);
+   found.delete(m.id);review.delete(m.id);
    if(!result)continue;
    if(result.review)review.set(m.id,result);
    else {found.set(m.id,result);review.delete(m.id);}
@@ -157,6 +164,7 @@ export async function receiveBatch(store, messages, config) {
  });
 }
 export async function mailReport(store,native,history){
+ native=await withArchivedReceipts(store,native);
  const evidence=await store.read('application-email.json',{}), config=await store.read('application-mail-config.json',{});
  const {rows,events,confirmed}=mailProjection(evidence,native,history);
  const observedRoles=new Map((evidence.matches||[]).filter(m=>m.key.startsWith('role:')&&m.company&&m.title).map(m=>[m.key,m]));

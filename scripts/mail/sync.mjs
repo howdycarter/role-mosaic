@@ -1,12 +1,12 @@
 import {home} from '../../rebuild/src/store.js';
 import {ApplicationStore,digest} from '../../rebuild/src/applications.js';
-import {targets,receiveBatch,ats,hiringConfig} from '../../rebuild/src/application-mail.js';
+import {targets,receiveBatch,ats,hiringConfig,withArchivedReceipts} from '../../rebuild/src/application-mail.js';
 const store=new ApplicationStore(home);
 const config=await hiringConfig(store);
 if(!config?.mailbox||!config?.recipients?.length)throw Error('Configure the application mailbox and recipient aliases');
 const [action]=process.argv.slice(2);
 if(action==='manifest'){
- const jobs=targets(await store.read('application-ledger.json',[]),await store.read('history.json',[]),config);
+ const jobs=targets(await withArchivedReceipts(store,await store.read('application-ledger.json',[])),await store.read('history.json',[]),config);
  const state=await store.read('application-email.json',{});
  console.log(JSON.stringify({mailbox:config.mailbox,recipients:config.recipients,
   companies:[...new Set(jobs.flatMap(j=>j.aliases))],domains:[...new Set([...ats,...jobs.flatMap(j=>j.domains)])],

@@ -63,3 +63,13 @@ test('role-only employer interview confirmations are visible without a made-up p
  assert.equal(report.ledger.length,0);
  assert.equal(report.mail.roleOnly[0].timeline[0].stage,'interview-invite');
 });
+test('a documented earlier recruiting contact stays outside the conversion cohort',async()=>{
+ const k=postingKey(a.url), archived={...a,id:'archive:'+k,status:'submitted',submittedAt:'2026-04-07',receipt:{confirmed:true,text:'Verified original receipt',posting:a.url}};
+ const cfg={priorContact:{[k]:{since:'2026-04-01'}}};
+ const contact=assessMail({...m,text:'Regarding the Director of Design role at Example Labs. Your interview is scheduled.'},targets([archived],[],cfg));
+ const store={read:async(n,f)=>({'application-mail-config.json':cfg,'application-mail-archive.json':[archived],'application-email.json':{matches:[contact]}}[n]||f)};
+ const report=await mailReport(store,[],[]);
+ assert.equal(report.events[0].attribution,'prior-contact');
+ assert.equal(summarizeOutcomes(report.ledger,report.events,{now:new Date('2026-06-01')}).priorContact,1);
+ assert.deepEqual(assessMail({...m,subject:'Re: Interview Confirmation - Director of Design',text:'Your interview at Example Labs has been cancelled.'},t)?.stages||[],[]);
+});
