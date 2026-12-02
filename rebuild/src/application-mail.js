@@ -179,7 +179,11 @@ export async function mailReport(store,native,history){
   return {company:t.company,title:t.title,receipt:found.find(m=>m.receipt)?.id,timeline:found.flatMap(m=>m.stages.map(stage=>({stage,date:m.date,gmailId:m.id})))};
  }).filter(r=>r.timeline.length||r.receipt);
  const pending=(evidence.matches||[]).filter(m=>!m.key.startsWith('role:')&&!confirmed.has(m.key)&&m.stages.length).map(m=>({id:m.id,date:m.date,companies:[native.find(a=>key(a.url)===m.key)?.company||'Tracked employer'],reason:'Employer response found. Application receipt needs review'}));
- const unresolved=targets(native,history).filter(t=>!confirmed.has(t.key)).map(({company,title,url})=>({company,title,url}));
+ const checks=new Map((evidence.uncertainChecks||[]).map(c=>[key(c.url),c]));
+ const unresolved=targets(native,history).filter(t=>!confirmed.has(t.key)).map(({company,title,url,key})=>{
+  const check=checks.get(key);
+  return {company,title,url,...(check?{checkedOn:check.date,reason:check.reason}:{})};
+ });
  return {ledger:reportingLedger([...native,...rows],history),events:[...await store.read('application-outcomes.json',[]),...events],
   mail:{mailbox:config.mailbox,roleOnly,lastReviewed:evidence.lastReviewed||null,lastSuccess:evidence.lastSuccess||null,lastAttempt:evidence.lastAttempt||null,error:evidence.error||null,unresolved,reviewed:(evidence.reviewed||[]).map(({id,scope,company,title,url,date,reason,receipt,stages})=>({id,scope,company,title,url,date,reason,receipt,stages})),review:[...(evidence.review||[]),...pending]}};
 }

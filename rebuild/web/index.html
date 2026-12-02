@@ -127,7 +127,7 @@ function renderOutcomes(){
   row.append(emailLink(d.id,'Open email'));decisionsList.append(row);
  }
  const uncertain=mail.unresolved||[];
- $('uncertainMail').hidden=!uncertain.length;$('uncertainList').replaceChildren(...uncertain.map(a=>el('p',a.company+' · '+a.title)));
+ $('uncertainMail').hidden=!uncertain.length;$('uncertainList').replaceChildren(...uncertain.map(a=>el('p',a.company+' · '+a.title+(a.reason?' · Checked '+a.checkedOn+' · '+a.reason:''))));
  if(mail.lastSuccess && Date.now()-Date.parse(mail.lastSuccess)>75*60*1000)$('mailSync').append(' Email check overdue.');
  $('mailReview').hidden=!review.length;
  const items=$('mailItems');items.replaceChildren();

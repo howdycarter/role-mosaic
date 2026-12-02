@@ -106,3 +106,20 @@ test('reviewed receipts, role evidence and unresolved reasons survive an inbox b
   assert.deepEqual(await store.read('application-ledger.json',[]),[]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('an uncertain posting keeps its checked reason until a receipt confirms it',async()=>{
+ const {applyMailReview}=await import('../src/mail-review.js');
+ const dir=await mkdtemp(path.join(tmpdir(),'mosaic-uncertain-'));
+ try{
+  const store=new ApplicationStore(dir);
+  await store.write('application-ledger.json',[a]);
+  const check={url:a.url,date:m.date,reason:'The employer email identifies two locations under this title.'};
+  await applyMailReview(store,{uncertainChecks:[check]});
+  const report=await mailReport(store,[a],[]);
+  assert.equal(report.mail.unresolved[0].reason,check.reason);
+  assert.equal(report.mail.unresolved[0].checkedOn,m.date);
+  await receiveBatch(store,[m],{});
+  assert.deepEqual((await mailReport(store,[a],[])).mail.unresolved,[]);
+  await assert.rejects(applyMailReview(store,{uncertainChecks:[check]}),/outside the uncertain list/);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

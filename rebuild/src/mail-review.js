@@ -2,7 +2,7 @@
 // reporting reads these records. The submission worker has its own ledger.
 import {postingKey, samePosting} from './applications.js';
 import {confirmedReceipt} from './outcomes.js';
-import {targets, withArchivedReceipts} from './application-mail.js';
+import {mailProjection, targets, withArchivedReceipts} from './application-mail.js';
 
 const messageId = /^[a-f0-9]{6,32}$/i;
 const senderDomain = /^([a-z0-9-]+\.)+[a-z]{2,}$/i;
@@ -26,8 +26,8 @@ function reviewedPosting(p, decisions) {
   return row;
 }
 
-export async function applyMailReview(store, {decisions, postings=[]}, {preview=false}={}) {
-  if (!Array.isArray(decisions) || !decisions.length || new Set(decisions.map(d=>d.id)).size !== decisions.length)
+export async function applyMailReview(store, {decisions=[], postings=[], uncertainChecks=[]}, {preview=false}={}) {
+  if (!Array.isArray(decisions) || !Array.isArray(uncertainChecks) || (!decisions.length && !uncertainChecks.length) || new Set(decisions.map(d=>d.id)).size !== decisions.length)
     throw Error('Provide distinct reviewed messages');
   return store.lock(async () => {
     const state = await store.read('application-email.json',{matches:[],review:[]});
@@ -42,7 +42,9 @@ export async function applyMailReview(store, {decisions, postings=[]}, {preview=
         throw Error('Different reviewed receipt already exists');
       archive.set(key,row);
     }
-    const known = new Map(targets([...native,...archive.values()],await store.read('history.json',[])).map(t=>[t.key,t]));
+    const history = await store.read('history.json',[]);
+    const ledger = [...native,...archive.values()];
+    const known = new Map(targets(ledger,history).map(t=>[t.key,t]));
     for (const d of decisions) {
       const queued = open.get(d.id), old = reviewed.get(d.id);
       if (old && JSON.stringify(old) === JSON.stringify(d)) continue;
@@ -75,6 +77,19 @@ export async function applyMailReview(store, {decisions, postings=[]}, {preview=
       reviewed.set(d.id,d);
     }
     const next = {...state,matches:[...matches.values()],review:[...open.values()],reviewed:[...reviewed.values()],reviewedPostings:[...archive.values()]};
+    if (uncertainChecks.length) {
+      const confirmed = mailProjection(next,ledger,history).confirmed;
+      const checks = new Map((state.uncertainChecks || []).map(c=>[postingKey(c.url),c]));
+      for (const check of uncertainChecks) {
+        if (!samePosting(check.url,check.url) || !validDate(check.date) || !readable(check.reason))
+          throw Error('Invalid uncertain application review');
+        const key = postingKey(check.url);
+        if (!samePosting(known.get(key)?.url,check.url) || confirmed.has(key)) throw Error('Application is outside the uncertain list');
+        if (checks.has(key) && checks.get(key).date > check.date) throw Error('A newer application review exists');
+        checks.set(key,{url:check.url,date:check.date,reason:check.reason});
+      }
+      next.uncertainChecks = [...checks.values()];
+    }
     if (!preview && JSON.stringify(state) !== JSON.stringify(next)) {
       next.lastReviewed = new Date().toISOString();
       await store.write('application-email.json',next);
