@@ -1,7 +1,9 @@
-import { ApplicationStore, postingKey, samePosting } from './applications.js';
+import { loadEvidence } from './quality.js';
+import { randomUUID } from 'node:crypto';
+import { ApplicationStore, digest, postingKey, samePosting } from './applications.js';
 
-const stages = ['screen-invite', 'interview-invite', 'offer', 'rejected', 'closed', 'alternate-lead'];
-const progression = new Set(['screen-invite', 'interview-invite', 'offer']);
+const stages = ['screen-invite', 'interview-invite', 'interview', 'offer', 'hired', 'rejected', 'closed', 'alternate-lead'];
+const progression = new Set(['screen-invite', 'interview-invite', 'interview', 'offer', 'hired']);
 const dayMs = 86_400_000;
 const utcDay = date => date.toISOString().slice(0, 10);
 
@@ -34,6 +36,35 @@ export function confirmedReceipt(attempt) {
   return { key: postingKey(attempt.url), time };
 }
 
+// Project only dated, receipt-backed imports onto the reporting ledger. The
+// original history rows and the worker's submission ledger remain independent.
+export function reportingLedger(ledger, history = []) {
+ const keysByReceipt=new Map(), candidates=[];
+ for(const row of history){
+  const url=row.posting || row.post_url || row.url, email=row.receipt_gmail_id;
+  if(!url || typeof email!=='string' || !email.trim())continue;
+  let key;
+  try {
+   const parsed=new URL(url);
+   if(!/\/[a-z0-9_-]*[0-9][a-z0-9_-]*(?:\/|$)/i.test(parsed.pathname) && !parsed.searchParams.has('gh_jid'))continue;
+   key=postingKey(url);
+   if(!samePosting(url,url))continue;
+  }catch{continue;}
+  const claims=keysByReceipt.get(email)||new Set();claims.add(key);keysByReceipt.set(email,claims);
+  if(!['submitted','submitted_confirmed'].includes(row.status) || !['confirmed_received','confirmed_on_page'].includes(row.outcome))continue;
+  const when=row.submittedAt || row.date_submitted || row.date_applied || row.submitted_at || row.date;
+  if(!/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(when||'') || !Number.isFinite(Date.parse(when)))continue;
+  candidates.push({key,email,entry:{id:'history:'+digest(key),company:row.company,title:row.role,url,status:'submitted',
+   submittedAt:when,resumeSha256:row.resumeSha256,source:'imported receipt',
+   receipt:{confirmed:true,text:'Employer receipt recorded in application history',posting:url,verifiedAt:when}}});
+ }
+ const result=[...ledger],seen=new Set();
+ for(const {key,email,entry} of candidates.sort((a,b)=>Date.parse(a.entry.submittedAt)-Date.parse(b.entry.submittedAt))){
+  if(seen.has(key)||keysByReceipt.get(email).size!==1)continue;
+  seen.add(key);result.push(entry);
+ }
+ return result;
+}
 export function summarizeOutcomes(ledger, events, { now = new Date(), resumeSha256 } = {}) {
   const postings = new Map();
   const confirmedAttempts = new Map();
@@ -77,7 +108,29 @@ export function summarizeOutcomes(ledger, events, { now = new Date(), resumeSha2
     if (recorded.some(event => progression.has(event.stage) && Date.parse(event.date) >= firstDay &&
         Date.parse(event.date) - firstDay < 30 * dayMs)) advanced++;
   }
+  const applications=Array.from(postings,([key,receipt])=>{
+    const attempts=ledger.filter(a=>confirmedAttempts.get(a.id)===key);
+    const primary=attempts.find(a=>a.caseStudyUse==='included') || attempts.find(a=>a.source!=='imported receipt') || attempts[0];
+    const timeline=(byPosting.get(key)||[]).map(({stage,date,attribution})=>({stage,date,attribution}))
+      .sort((a,b)=>a.date.localeCompare(b.date)||stages.indexOf(a.stage)-stages.indexOf(b.stage));
+    return {id:primary.id,company:primary.company,title:primary.title,date:utcDay(new Date(receipt.time)),caseStudy:primary.caseStudy||null,
+      caseStudyUse:primary.caseStudyUse||'unknown',timeline};
+  }).sort((a,b)=>b.date.localeCompare(a.date)||String(a.company).localeCompare(String(b.company)));
+  const groups=new Map();
+  for(const app of applications){
+    const included=app.caseStudyUse==='included' && app.caseStudy;
+    const key=included?app.caseStudy.url:app.caseStudyUse==='not-included'?'not-included':'unknown';
+    const group=groups.get(key)||{label:included?app.caseStudy.title:key==='unknown'?'Case study unknown':'Case study not included',applications:0,invitations:0,interviews:0,offers:0,hires:0};
+    group.applications++;
+    const observed=new Set(app.timeline.filter(e=>e.attribution!=='prior-contact').map(e=>e.stage));
+    if(observed.has('interview-invite'))group.invitations++;
+    if(observed.has('interview'))group.interviews++;
+    if(observed.has('offer'))group.offers++;
+    if(observed.has('hired'))group.hires++;
+    groups.set(key,group);
+  }
   return {
+    applications,byCaseStudy:[...groups.values()],
     confirmed: postings.size, unresolved: uncertain.size, unverifiedSubmitted, noRecordedOutcome,
     observed, priorContact,
     first30Days: { mature, advanced, pending: postings.size - priorContact - mature,
@@ -97,7 +150,7 @@ export async function recordOutcome(home, { attempt: id, stage, date, reference,
   }
   const store = new ApplicationStore(home);
   return store.lock(async () => {
-    const ledger = await store.read('application-ledger.json', []);
+    const ledger = reportingLedger(await store.read('application-ledger.json', []), await store.read('history.json', []));
     const attempt = ledger.find(entry => entry.id === id);
     const receipt = confirmedReceipt(attempt);
     if (!receipt) throw Error('An exact attempt ID with a confirmed employer receipt is required');
@@ -111,4 +164,42 @@ export async function recordOutcome(home, { attempt: id, stage, date, reference,
     await store.write('application-outcomes.json', [...events, { ...event, recordedAt: now.toISOString() }]);
     return { recorded: true, stage, date };
   });
+}
+
+// A packet is a recommendation. Only a person who saw the employer receipt
+// can record what they actually sent through a manual application.
+export async function recordManualReceipt(home, {packetId, date, reference, included, company, title, posting, caseId}, now = new Date()) {
+ if(packetId && !/^[a-f0-9]{64}$/.test(packetId))throw Error('Invalid packet identifier');
+ if(![true,false,null].includes(included))throw Error('Choose whether the case was included or is unknown');
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||utcDay(new Date(date))!==date||date>utcDay(now))throw Error('Choose a valid submission date today or earlier');
+ if(typeof reference!=='string'||!reference.trim()||reference.length>240||/[\r\n]/.test(reference))throw Error('Enter the employer confirmation reference');
+ const store=new ApplicationStore(home);
+ return store.lock(async()=>{
+  let job,selected,resumeSha256;
+  if(packetId){
+   const packet=await store.read('packets/'+packetId+'.json',null);
+   if(!packet||packet.id!==packetId)throw Error('Prepared packet not found');
+   const {id,preparedAt,...payload}=packet;
+   if(digest(payload)!==id)throw Error('Packet contents changed');
+   if(date<utcDay(new Date(preparedAt)))throw Error('Submission predates the selected packet');
+   job=packet.job;selected=packet.caseStudies?.length===1 ? packet.caseStudies[0] : null;
+   resumeSha256=packet.quality.resume?.sha256;
+  }else{
+   const text=value=>typeof value==='string'&&value.trim().length>0&&value.length<=240&&!/[\r\n]/.test(value);
+   if(!text(company)||!text(title)||typeof posting!=='string'||posting.length>1800||!samePosting(posting,posting)||new URL(posting).pathname==='/')throw Error('Enter the company, role and exact HTTPS posting URL');
+   job={company:company.trim(),title:title.trim(),url:posting};
+   if(included===true)selected=(await loadEvidence(home)).caseStudies.find(item=>item.id===caseId);
+  }
+  if(included===true && !selected)throw Error('Choose the case study actually sent');
+  const ledger=await store.read('application-ledger.json',[]);
+  const history=await store.read('history.json',[]);
+  const key=postingKey(job.url);
+  if(reportingLedger(ledger,history).some(a=>confirmedReceipt(a)?.key===key))return {recorded:false};
+  const caseStudy=selected?{id:selected.id,title:selected.title||selected.id,url:selected.url}:null;
+  ledger.push({id:randomUUID(),jobId:job.id,company:job.company,title:job.title,url:job.url,postingKey:key,status:'submitted',source:'manual receipt',
+   submittedAt:date,day:date,createdAt:now.toISOString(),packetDigest:packetId,caseStudy,caseStudyUse:included===null?'unknown':included?'included':'not-included',resumeSha256,
+   receipt:{confirmed:true,posting:job.url,text:reference.trim(),verifiedAt:now.toISOString()}});
+  await store.write('application-ledger.json',ledger);
+  return {recorded:true};
+ });
 }

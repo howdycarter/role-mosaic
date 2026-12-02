@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { evaluate, canonical, historyMatch, reapplicationHistory } from './core.js';
 import { optionForAnswer, sameAnswer } from './application-values.js';
-import {inspectQuality,qualityDigest,jobDigest} from './quality.js';
+import {inspectQuality,qualityDigest,jobDigest,loadEvidence,selectCaseStudy} from './quality.js';
 import {mixedCompensation} from './sources.js';
 import {greenhousePosting, greenhouseAnswerFor, observeGreenhouseQuestions, readGreenhouseAnswers} from './greenhouse-inbox.js';
 export { optionForAnswer, sameAnswer } from './application-values.js';
@@ -82,11 +82,12 @@ function inspectionSalary(inspection,state){
 export function formDigest(form) {
  return digest({fields:form.fields.map(({label,type,required})=>({label,type,required})),resume:form.resume?.label,submit:form.submit?.label});
 }
+const portfolioField = label => /^(?:(?:personal |professional |online |design )?(?:website|portfolio)(?: (?:link|url))?|website\s*\/\s*portfolio|portfolio\s*\/\s*website|case study (?:url|link)|link to (?:your |a )?(?:portfolio|case study))$/i.test(questionLabel(label));
 export function answerFor(field,profile) {
  const label=questionLabel(field.label),key=label.toLowerCase(),f=profile.facts;
  const eligible=(profile.answers||[]).filter(a=>questionLabel(a.question)===label&&a.verified===true&&(!a.scopePostingKey||a.scopePostingKey===profile.scopePostingKey));
  const exact=eligible.find(a=>a.scopePostingKey)||eligible[0];
- if(exact)return exact.answer;
+ if(exact && (exact.scopePostingKey || !profile.selectedCaseUrl || !portfolioField(key)))return exact.answer;
  if(f.employmentHistoryComplete===true&&profile.applyingCompany&&Array.isArray(f.employmentHistoryEmployers)&&/have you (?:ever |previously )?(?:been employed (?:by|at)|worked (?:for|at))/i.test(label)&&!/acquired|affiliate|subsidiar|parent company/i.test(label)){
   const norm=s=>String(s).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
   const company=norm(profile.applyingCompany);
@@ -114,7 +115,7 @@ export function answerFor(field,profile) {
  if(/^postal code|^zip code$/.test(key))return f.postalCode;
  if(/^linkedin(?: profile| url)?$/.test(key))return f.linkedin;
  if(/^github(?: profile| url)?$/.test(key))return f.github;
- if(/^(website|portfolio|portfolio url|personal website)$/.test(key))return f.website;
+ if(portfolioField(key))return profile.selectedCaseUrl || f.website;
  if(/^current company$/.test(key)||key==='please provide the name of your current (or most recent) company')return f.currentCompany;
  if(/^do you live in the listed location for this position\??$/.test(key)&&field.countryContext==='US'&&f.country==='United States')return 'Yes';
  const usQuestion=/united states|u\.s\.|\bus\b/.test(key)||field.countryContext==='US'&&!/canada|australia|united kingdom|germany|europe|india/.test(key);
@@ -226,19 +227,21 @@ export async function configureStandingAuthorization({home,evidence,enabled=true
  const grant={id:randomUUID(),enabled:true,grantedAt:now().toISOString(),evidence:evidence.trim(),resumeSha256:ctx.resumeSha256,profileSha256:ctx.profileSha256,searchSha256:ctx.searchSha256,maxPerDay:policy.maxPerDay,dailyBudgetUsd:policy.dailyBudgetUsd,timezone:policy.timezone};
  await store.write('application-policy.json',{...policy,authorizationMode:'search-rules',standingAuthorization:grant});return {enabled:true,grantId:grant.id};
 }
-async function applicationFillPlan(store, job, form, ctx, adapter) {
+async function applicationFillPlan(store, job, form, ctx, adapter, caseStudy) {
  const scope = {postingKey:postingKey(job.url),company:job.company};
  if(adapter.transport==='playwright' && greenhousePosting(job.url)){
   const state=await readGreenhouseAnswers(store);
   scope.inboxAnswer=field=>greenhouseAnswerFor(state,{job,field,form,profileSha256:ctx.profileSha256});
  }
- return fillPlan(form,ctx.profile,scope);
+ return fillPlan(form,caseStudy ? {...ctx.profile,selectedCaseUrl:caseStudy.url} : ctx.profile,scope);
 }
 async function packetFromInspection(store,job,inspection,ctx,at,adapter) {
- const plan=await applicationFillPlan(store,job,inspection.form,ctx,adapter),salary=inspectionSalary(inspection,ctx.profile.facts.stateCode);
+ const selected=selectCaseStudy(job,await loadEvidence(store.root));
+ const caseStudy=selected ? {id:selected.id,title:selected.title,url:selected.url,matchReason:selected.matchReason} : null;
+ const plan=await applicationFillPlan(store,job,inspection.form,ctx,adapter,caseStudy),salary=inspectionSalary(inspection,ctx.profile.facts.stateCode);
  const fit=evaluate({...job,location:inspection.location,compensation:salary},ctx.search);
  if(!inspection.titleVerified||inspection.closed||inspection.login||fit.disposition!=='match'||plan.missing.length)throw Error('Fresh draft requires review: '+[...fit.reasons,...plan.missing].join('; '));
- const packet={id:randomUUID(),job,tabId:inspection.tabId,createdAt:at.toISOString(),expiresAt:new Date(at.getTime()+60*60*1000).toISOString(),resumeSha256:ctx.resumeSha256,profileSha256:ctx.profileSha256,searchSha256:ctx.searchSha256,formDigest:formDigest(inspection.form),salary,location:inspection.location,fields:plan.actions.map(a=>a.field.label),answersPreview:plan.actions.map(a=>({question:a.field.label,answer:a.value})),resumeFilename:path.basename(ctx.connections.resume)};
+ const packet={id:randomUUID(),job,caseStudy,tabId:inspection.tabId,createdAt:at.toISOString(),expiresAt:new Date(at.getTime()+60*60*1000).toISOString(),resumeSha256:ctx.resumeSha256,profileSha256:ctx.profileSha256,searchSha256:ctx.searchSha256,formDigest:formDigest(inspection.form),salary,location:inspection.location,fields:plan.actions.map(a=>a.field.label),answersPreview:plan.actions.map(a=>({question:a.field.label,answer:a.value})),resumeFilename:path.basename(ctx.connections.resume)};
  if(plan.inboxAnswerSha256)packet.inboxAnswerSha256=plan.inboxAnswerSha256;
  packet.digest=digest(packet);return packet;
 }
@@ -263,13 +266,15 @@ export async function prepareApplications({home,adapter,limit=15,jobIds,restartA
   const pay=inspectionSalary(inspection,ctx.profile.facts.stateCode);
   const fit=evaluate({...job,location:inspection.location,compensation:pay},ctx.search);
   if(fit.disposition!=='match'){clearedQuestions.push(job);held.push({id:job.id,company:job.company,title:job.title,reason:fit.reasons.join('; ')});continue;}
-  const plan=await applicationFillPlan(store,job,inspection.form,ctx,adapter);
+  const selected=selectCaseStudy(job,await loadEvidence(store.root));
+ const caseStudy=selected ? {id:selected.id,title:selected.title,url:selected.url,matchReason:selected.matchReason} : null;
+ const plan=await applicationFillPlan(store,job,inspection.form,ctx,adapter,caseStudy);
   if(plan.missing.length){
    if(adapter.transport==='playwright'&&!restartAuthorizationId){
     await observeGreenhouseQuestions({store,job,form:inspection.form,missing:plan.missing,profileSha256:ctx.profileSha256,channel:'worker'});
    }
    held.push({id:job.id,company:job.company,title:job.title,url:job.url,reason:'Missing verified answers or supported controls',questions:plan.missing});continue;}
-  const packet={id:randomUUID(),job,tabId:inspection.tabId,createdAt:now().toISOString(),expiresAt:new Date(now().getTime()+60*60*1000).toISOString(),resumeSha256:ctx.resumeSha256,profileSha256:ctx.profileSha256,searchSha256:ctx.searchSha256,formDigest:formDigest(inspection.form),salary:pay,location:inspection.location,fields:plan.actions.map(a=>a.field.label),answersPreview:plan.actions.map(a=>({question:a.field.label,answer:a.value})),resumeFilename:path.basename(ctx.connections.resume)};
+  const packet={id:randomUUID(),job,caseStudy,tabId:inspection.tabId,createdAt:now().toISOString(),expiresAt:new Date(now().getTime()+60*60*1000).toISOString(),resumeSha256:ctx.resumeSha256,profileSha256:ctx.profileSha256,searchSha256:ctx.searchSha256,formDigest:formDigest(inspection.form),salary:pay,location:inspection.location,fields:plan.actions.map(a=>a.field.label),answersPreview:plan.actions.map(a=>({question:a.field.label,answer:a.value})),resumeFilename:path.basename(ctx.connections.resume)};
   if(plan.inboxAnswerSha256)packet.inboxAnswerSha256=plan.inboxAnswerSha256;
   if(restart)packet.restartAuthorizationId=restart.id;
   if(quality.qualitySha256)packet.qualitySha256=quality.qualitySha256;
@@ -345,9 +350,10 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
     if(resumed || restart || error.message!=='Preserved application page unavailable; no new form was opened')throw error;
     results.push({jobId:packet.job.id,status:'posting_or_form_changed'});continue;
    }
-   const fit=evaluate({...packet.job,location:inspection.location,compensation:inspectionSalary(inspection,ctx.profile.facts.stateCode)},ctx.search),actions=await applicationFillPlan(store,packet.job,inspection.form,ctx,adapter);
+   const fit=evaluate({...packet.job,location:inspection.location,compensation:inspectionSalary(inspection,ctx.profile.facts.stateCode)},ctx.search),actions=await applicationFillPlan(store,packet.job,inspection.form,ctx,adapter,packet.caseStudy);
    if(!inspection.titleVerified||inspection.closed||inspection.login||fit.disposition!=='match'||authorization.mode!=='search-rules'&&formDigest(inspection.form)!==packet.formDigest||actions.inboxAnswerSha256!==packet.inboxAnswerSha256||actions.missing.length){results.push({jobId:packet.job.id,status:'posting_or_form_changed'});continue;}
    const attempt=resumed||{id:randomUUID(),jobId:packet.job.id,company:packet.job.company,title:packet.job.title,url:packet.job.url,tabId:packet.tabId,postingKey:key,day,status:'preparing',createdAt:at.toISOString(),reservedCostUsd:cost,resumeSha256:ctx.resumeSha256,profileSha256:ctx.profileSha256,packetDigest:packet.digest};attempt.authorization=authorization;
+   if(packet.caseStudy)attempt.caseStudy=packet.caseStudy;
    if(restart){attempt.restartsAttemptId=restart.attemptId;attempt.restartAuthorizationId=restart.id;}
    if(resumed){attempt.status='preparing';attempt.reason=null;attempt.day=day;}else attempts.push(attempt);const save=async()=>{attempt.updatedAt=now().toISOString();await store.write('application-ledger.json',attempts);};await save();
    if(restart){const grants=await store.read('application-restart-authorizations.json',[]),g=grants.find(g=>g.id===restart.id);g.usedByAttemptId=attempt.id;g.usedAt=now().toISOString();await store.write('application-restart-authorizations.json',grants);}
@@ -356,13 +362,13 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
     for(let pass=0;pass<3;pass++){
      if(pass>0){const live=await prerequisites(store,now());if(!await shouldContinue()||!applicationAuthorization(live.policy,packet,adapter,await store.read('application-approvals.json',[]),now()))throw Error('Application authorization changed during conditional form handling');}
      if(packet.inboxAnswerSha256){
-      const beforeFill=await applicationFillPlan(store,packet.job,activeInspection.form,ctx,adapter);
+      const beforeFill=await applicationFillPlan(store,packet.job,activeInspection.form,ctx,adapter,packet.caseStudy);
       if(beforeFill.missing.length || beforeFill.inboxAnswerSha256!==packet.inboxAnswerSha256)throw Error('Inbox answers changed before fill');
      }
      attempt.browserEvidence=await adapter.fill(activeInspection,activeActions,ctx.connections.resume);await save();
      check=await adapter.verify(activeInspection,activeActions,ctx.connections.resume);
      if(check.ok||authorization.mode!=='search-rules'||check.reason!=='Posting or form structure changed'||pass===2)break;
-     const fresh=await adapter.inspect(packet.job,{tabId:packet.tabId}),freshPlan=await applicationFillPlan(store,packet.job,fresh.form,ctx,adapter);
+     const fresh=await adapter.inspect(packet.job,{tabId:packet.tabId}),freshPlan=await applicationFillPlan(store,packet.job,fresh.form,ctx,adapter,packet.caseStudy);
      const freshFit=evaluate({...packet.job,location:fresh.location,compensation:inspectionSalary(fresh,ctx.profile.facts.stateCode)},ctx.search);
      if(!fresh.titleVerified||fresh.closed||fresh.login||freshFit.disposition!=='match'||freshPlan.inboxAnswerSha256!==packet.inboxAnswerSha256||freshPlan.missing.length){check={ok:false,reason:'Conditional form requires review: '+freshPlan.missing.join('; ')};break;}
      (attempt.formRevisions||=[]).push({from:formDigest(activeInspection.form),to:formDigest(fresh.form),fields:freshPlan.actions.map(a=>a.field.label),at:now().toISOString(),authorizationGrantId:authorization.grantId});await save();activeInspection=fresh;activeActions=freshPlan.actions;
@@ -375,11 +381,15 @@ export async function runApplications({home,adapter,now=()=>new Date(),limit=15,
     if(current.resumeSha256!==packet.resumeSha256||current.profileSha256!==packet.profileSha256||current.searchSha256!==packet.searchSha256||!applicationAuthorization(current.policy,packet,adapter,await store.read('application-approvals.json',[]),now())||packet.restartAuthorizationId&&!currentRestart||!currentRestart&&duplicate(packet.job,current.history,currentAttempts.filter(a=>a.id!==attempt.id),current.reapplicationReviews))throw Error('Submission authorization or applicant state changed');
     if(packet.inboxAnswerSha256){
      const latest=await adapter.inspect(packet.job,{tabId:packet.tabId});
-     const finalPlan=await applicationFillPlan(store,packet.job,latest.form,current,adapter);
+     const finalPlan=await applicationFillPlan(store,packet.job,latest.form,current,adapter,packet.caseStudy);
      if(!latest.titleVerified || latest.closed || latest.login || latest.captcha || formDigest(latest.form)!==formDigest(activeInspection.form) ||
         finalPlan.missing.length || finalPlan.inboxAnswerSha256!==packet.inboxAnswerSha256)throw Error('Inbox answers or employer form changed before submission');
     }
     attempt.verificationCheckpoint=await adapter.captureVerificationCheckpoint?.(activeInspection);
+    if(packet.caseStudy){
+     const included=activeActions.some(({field,value})=>portfolioField(field.label)&&value===packet.caseStudy.url);
+     attempt.caseStudyUse=included?'included':'not-included';
+    }
     attempt.status='submission_unknown';await save(); // Durable BEFORE the only final click.
     await adapter.submit(activeInspection);
     const receipt=await adapter.confirm(activeInspection);

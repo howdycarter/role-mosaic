@@ -36,7 +36,10 @@ export function roleRequirements(job){
 }
 async function json(home,file,fallback){try{return JSON.parse(await boundedFile(path.join(home,file)))}catch(e){if(e.code==='ENOENT')return fallback;throw e}}
 export async function loadEvidence(home){
- const data=await json(home,'career-evidence.json',{sources:[],facts:[],caseStudies:[]}),issues=[],texts=new Map();
+ const base=await json(home,'career-evidence.json',{sources:[],facts:[],caseStudies:[]});
+ const portfolio=await json(home,'portfolio-evidence.json',null);
+ const data=portfolio ? Object.fromEntries(['sources','facts','caseStudies'].map(k=>[k,[...(base[k]||[]),...(portfolio[k]||[])]])) : base;
+ const issues=[],texts=new Map();
  for(const source of data.sources||[]){try{const b=await boundedFile(path.resolve(home,source.path));if(qualityDigest(b)!==source.sha256)throw Error('source hash changed');texts.set(source.id,b.toString('utf8'));}catch{issues.push('Missing or changed source: '+source.id);}}
  const ids=new Set(),facts=[];
  for(const f of data.facts||[]){if(typeof f.id!=='string'||ids.has(f.id)||f.verified!==true||typeof f.quote!=='string'||!f.quote.trim()||f.text!==f.quote||!texts.get(f.sourceId)?.includes(f.quote)||!Array.isArray(f.tracks)||!f.tracks.every(t=>tracks.includes(t))||!Array.isArray(f.capabilities)){issues.push('Unverified, unsupported or duplicate fact: '+(f.id||'unknown'));continue;}ids.add(f.id);facts.push(f);}
@@ -51,8 +54,33 @@ export async function selectTrackResume(home,track){
   return {track,status:approved?'approved':'draft',sha256:v.sha256,path:file,filename:path.basename(file),reason:approved?'Exact track PDF approved':'Draft requires exact-PDF approval'};
  }catch{return {track,status:'changed',reason:'Registered PDF or approval is missing or changed'}}
 }
+// Match whole phrases so, for example, "AI" never matches "retail".
+function normalizedWords(value) {
+ return ' '+htmlText(String(value ?? '')).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()+' ';
+}
+export function selectCaseStudy(job, evidence) {
+ const track=roleTrack(job.title || '');
+ const usable=new Set(evidence.facts.filter(f=>f.tracks.includes(track)).map(f=>f.id));
+ const title=normalizedWords(job.title), description=normalizedWords(job.description);
+ const candidates=evidence.caseStudies.filter(c=>c.tracks.includes(track)&&c.evidenceIds.every(id=>usable.has(id)));
+ const ranked=candidates.map(c=>{
+  let score=0; const matched=[];
+  for(const term of new Set([c.title,...(c.keywords || [])].filter(Boolean))){
+   const phrase=normalizedWords(term);
+   if(!phrase.trim())continue;
+   const weight=phrase.trim().includes(' ')?3:2;
+   if(title.includes(phrase)){score+=weight*3;matched.push(term);}
+   else if(description.includes(phrase)){score+=weight;matched.push(term);}
+  }
+  const preferred=c.defaultTracks?.includes(track)===true;
+  return {c,score,matched,preferred};
+ }).sort((a,b)=>b.score-a.score || Number(b.preferred)-Number(a.preferred) || a.c.id.localeCompare(b.c.id));
+ if(!ranked.length)return null;
+ const {c,matched}=ranked[0];
+ return {...c,title:c.title||c.id,matchReason:matched.length?'Posting mentions '+matched.slice(0,4).join(', '):'Closest example for the '+track+' track'};
+}
 export function assessQuality(job,evidence,{resume,review,now=new Date()}={}){
- const track=roleTrack(job.title||''),facts=evidence.facts.filter(f=>f.tracks.includes(track)),requirements=roleRequirements(job),missingRequirements=requirements.filter(r=>!facts.some(f=>f.capabilities.includes(r.capability))),caseStudies=evidence.caseStudies.filter(c=>c.tracks.includes(track)&&c.evidenceIds.every(id=>facts.some(f=>f.id===id))),reasons=[];
+ const track=roleTrack(job.title||''),facts=evidence.facts.filter(f=>f.tracks.includes(track)),requirements=roleRequirements(job),missingRequirements=requirements.filter(r=>!facts.some(f=>f.capabilities.includes(r.capability))),caseStudies=[selectCaseStudy(job,evidence)].filter(Boolean),reasons=[];
  if(!track)reasons.push('Different profession or unsupported role track');
  if(!facts.length)reasons.push('No source-backed evidence for this track');
  if(missingRequirements.length)reasons.push('Mandatory specialization or tenure lacks evidence');
