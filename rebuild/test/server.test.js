@@ -29,6 +29,8 @@ test('local app serves state and refuses unauthorized writes',async()=>{
   assert.equal((await fetch(url+'/api/record-outcome',{method:'POST',body:JSON.stringify(outcome)})).status,403);
   assert.equal((await fetch(url+'/api/record-outcome',{method:'POST',headers,body:JSON.stringify(outcome)})).status,200);
   const updated=await(await fetch(url+'/api/state')).json();assert.equal(updated.outcomes.first30Days.advanced,1);assert.equal(updated.applications.attempts[0].canRecordOutcome,true);
+  const live=await(await fetch(url+'/api/application-outcomes')).json();
+  assert.deepEqual(live.outcomes,updated.outcomes);assert.deepEqual(live.mail,updated.mail);
   const page=await fetch(url);assert.ok((await page.text()).includes('Career history'));
   assert.equal((await fetch(url+'/api/status',{method:'POST',body:'{}'})).status,403);
   await writeFile(path.join(dir,'application-ledger.json'),'invalid private record');const failed=await fetch(url+'/api/health');assert.equal(failed.status,503);assert.deepEqual(await failed.json(),{status:'error',recordsValid:false});

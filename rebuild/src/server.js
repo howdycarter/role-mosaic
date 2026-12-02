@@ -42,6 +42,10 @@ function continueInbox(jobIds) {
   worker.persist().catch(() => {});
  });
 }
+async function outcomeView(ledger,history) {
+ const report=await mailReport({read},ledger,history);
+ return {outcomes:summarizeOutcomes(report.ledger,report.events),mail:report.mail};
+}
 async function body(req){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>10000)throw Error('Request too large')}try{return JSON.parse(raw||'{}')}catch{throw Error('Malformed JSON request')}}
 const server=http.createServer(async(req,res)=>{
  const send=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data));};
@@ -62,6 +66,10 @@ const server=http.createServer(async(req,res)=>{
     return send(200,{status:'ok',submissionMode:policy.submissionMode==='automatic'?'automatic':'manual',applicationEnabled:policy.enabled===true,workerEnabled:workerConfig.enabled===true,workerRunning:worker.running,recordsValid:true});
    }catch{return send(503,{status:'error',recordsValid:false});}
   }
+  if(req.method==='GET'&&req.url==='/api/application-outcomes'){
+   const [ledger,history]=await Promise.all([read('application-ledger.json',[]),read('history.json',[])]);
+   return send(200,await outcomeView(ledger,history));
+  }
   if(req.method==='GET'&&req.url==='/api/state') {
    const [jobs,config,history,resume,connections,career,applicationPlan,applicationLedger]=await Promise.all([read('jobs.json',[]),read('search.json',starterSearch),read('history.json',[]),read('notion-resume.json',null),read('connections.json',{}),read('career-history.json',null),read('application-plan.json',{packets:[],held:[]}),read('application-ledger.json',[])]);
    const approvals=await read('application-approvals.json',[]),notion=await read('notion-connection.json',{}),policy=await read('application-policy.json',{});
@@ -69,9 +77,8 @@ const server=http.createServer(async(req,res)=>{
    const evidence=await loadEvidence(home);
    quality.packets=await Promise.all(quality.packets.map(p=>refreshPacket(home,p,{jobs,config,history,ledger:applicationLedger,evidence})));
    const lookup=createHistoryLookup(history);
-   const report=await mailReport({read},applicationLedger,history);
-   const outcomes=summarizeOutcomes(report.ledger,report.events);
-   return send(200,{outcomes,mail:report.mail,portfolioChoices:evidence.caseStudies.map(({id,title,url})=>({id,title:title||id,url})),discovery:await read('discovery-state.json',null),jobs:jobs.map(({description,...j})=>({...j,track:roleTrack(j.title),fit:evaluate(j,config),previous:!!lookup(j)})).sort((a,b)=>
+   const report=await outcomeView(applicationLedger,history);
+   return send(200,{...report,portfolioChoices:evidence.caseStudies.map(({id,title,url})=>({id,title:title||id,url})),discovery:await read('discovery-state.json',null),jobs:jobs.map(({description,...j})=>({...j,track:roleTrack(j.title),fit:evaluate(j,config),previous:!!lookup(j)})).sort((a,b)=>
     Number(b.listingState!=='unlisted')-Number(a.listingState!=='unlisted') ||
     Number(b.fit.disposition==='match')-Number(a.fit.disposition==='match') ||
     b.fit.score-a.fit.score || Number(a.previous)-Number(b.previous) ||

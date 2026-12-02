@@ -157,5 +157,19 @@ function render(){const q=$('search').value.toLowerCase();$('list').replaceChild
 async function post(url,body){try{$('message').textContent='Working…';const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Rolemosaic-Token':token},body:JSON.stringify(body||{})});const d=await r.json();if(!r.ok)throw Error(d.error||d.output);$('message').textContent=d.output||'Saved';await load();return true}catch(e){$('message').textContent=e.message;return false}}
 $('refresh').onclick=()=>post('/api/discover');$('search').oninput=render;$('target').onchange=render;$('track').onchange=render;$('resumeTab').onclick=()=>{$('jobs').style.display='none';$('resume').style.display='block'};$('jobsTab').onclick=()=>{$('jobs').style.display='block';$('resume').style.display='none'};load().catch(e=>$('message').textContent=e.message);
 $('automationRisk').onchange=()=>{$('automaticEnable').disabled=!$('automationRisk').checked};$('automaticEnable').onclick=async()=>{if(await post('/api/submission-mode',{mode:'automatic',acknowledgeAutomationRisk:$('automationRisk').checked,confirm:'acknowledge-detectable-automation'}))await post('/api/application-mode',{mode:'search-rules',confirm:'current-rules-and-approved-resume'})};$('automaticDisable').onclick=()=>post('/api/submission-mode',{mode:'manual'});$('prepareLocal').onclick=()=>{const track=$('track').value;if(track==='all')return post('/api/prepare-packets',{});const ids=state.jobs.filter(j=>j.track===track&&!j.previous&&j.listingState!=='unlisted'&&['new','saved'].includes(j.status??'new')&&j.fit.disposition==='match').slice(0,15).map(j=>j.id);if(!ids.length){$('message').textContent='No new or saved roles meet all configured search rules for this track.';return;}return post('/api/prepare-packets',{jobIds:ids,limit:15})};$('workerStart').onclick=()=>post('/api/worker/start');$('workerRun').onclick=()=>post('/api/worker/run');$('workerSubmit').onclick=()=>post('/api/application-run');$('workerPause').onclick=()=>post('/api/worker/pause');$('notionConnect').onclick=async()=>{const secret=$('notionToken').value;$('notionToken').value='';await post('/api/notion/connect',{pageId:$('notionPage').value,token:secret})};$('notionSync').onclick=()=>post('/api/notion/sync');
+let refreshingMail=false;
+async function refreshOutcomeView(){
+ if(!state?.mail||document.hidden||refreshingMail||document.activeElement?.closest('form'))return;
+ refreshingMail=true;
+ try{
+  const response=await fetch('/api/application-outcomes');
+  if(!response.ok)return;
+  const update=await response.json();
+  if(update.mail.lastSuccess===state.mail.lastSuccess && update.mail.error===state.mail.error)return;
+  Object.assign(state,update);
+  renderOutcomes();
+ }finally{refreshingMail=false;}
+}
+if(typeof setInterval==='function')setInterval(()=>refreshOutcomeView().catch(()=>{}),60000);
 if(typeof setInterval==='function')setInterval(()=>{if(state?.worker?.state==='running'||state?.worker?.state==='pausing'||state?.workerConfig?.enabled)load().catch(e=>$('message').textContent=e.message)},10000);
 </script></html>
