@@ -1,3 +1,4 @@
+import {configureWatchQueue} from './watch-queue.js';
 import {mailReport} from './application-mail.js';
 import { researchShortlist } from './shortlist.js';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -22,6 +23,9 @@ async function main() {
   console.log(`Applicant workspace created at ${result.home}. ${result.boards} boards configured. Review search.json and career-review.html in that workspace before discovery. No AI calls or applications were made.`);
  } else if(cmd==='approve-resume') {
   const result=await approveResume({home,...options(args,['confirm'])});console.log('Exact external PDF approved: '+result.sha256);
+ } else if(cmd==='configure-watch-queue') {
+  const o=options(args,['max-per-day']);
+  console.log(JSON.stringify(await configureWatchQueue(home,Number(o['max-per-day']))));
  } else if(cmd==='configure-applications') {
   const o=options(args,['profile','max-per-day','daily-budget','timezone','confirm']);
   if(!o.profile)throw Error('Provide --profile FILE with your verified application facts');

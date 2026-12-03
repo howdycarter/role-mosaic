@@ -5,6 +5,7 @@ import {checkPacketQuestions,isHostedGreenhouseJob} from './manual-greenhouse-qu
 import {confirmedReceipt,recordManualReceipt,recordOutcome,summarizeOutcomes} from './outcomes.js';
 import {mailReport} from './application-mail.js';
 import http from 'node:http';
+import {watchStatus,startWatchConsumer} from './watch-queue.js';
 import { readFile, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -64,6 +65,7 @@ const server=http.createServer(async(req,res)=>{
    res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
    return res.end(script);
   }
+  if(req.method==='GET'&&req.url==='/api/watcher')return send(200,await watchStatus(worker.store));
   if(req.method==='GET'&&req.url==='/api/inbox')return send(200,await inboxView());
   if(req.method==='GET'&&req.url.startsWith('/api/inbox/role-review?')){
    try { return send(200,await inboxRoleReview(worker.store,new URL(req.url,'http://'+req.headers.host).searchParams.get('jobId'))); }
@@ -218,6 +220,7 @@ const server=http.createServer(async(req,res)=>{
   send(404,{error:'Not found'});
  }catch(e){send(500,{error:e.message});}
 });
+startWatchConsumer(worker);
 server.listen(Number(process.env.PORT||4317),'127.0.0.1',async()=>{console.log(`RoleMosaic: http://127.0.0.1:${server.address().port}`);try{if((await worker.config()).enabled)runWorker(worker.start());else continueInbox();}catch(e){worker.status.state='error';worker.status.error=e.message;}});
 let shuttingDown=false;
 for(const signal of ['SIGTERM','SIGINT'])process.on(signal,async()=>{

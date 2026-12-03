@@ -51,3 +51,7 @@ tmp/
 *.doc
 *.docx
 *.rtf
+
+# Local posting watcher database and SQLite sidecar files
+posting-watch.sqlite
+posting-watch.sqlite-*

@@ -1,3 +1,4 @@
+import {executeWatchedJob} from './watch-queue.js';
 import {open,unlink,mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import {ApplicationStore,prepareApplications,runApplications,reconcileApplications,postingKey,samePosting,authorizationMatches,standingAuthorizationMatches,supportedPosting,meetsContributorRule,continueApplicationVerification} from './applications.js';
@@ -111,7 +112,21 @@ export class MosaicWorker {
   this.status.stage=this.status.campaign.complete?'campaign target reached':'campaign ended';
   return true;
  }
- async start(){const c=await this.config();this.paused=false;await this.store.write('worker.json',{...c,enabled:true});clearInterval(this.timer);this.timer=setInterval(()=>{this.cycle().catch(()=>{});},c.intervalMinutes*60000);this.timer.unref?.();this.status.state='idle';await this.persist();return this.cycle();}
+ async start(){
+  const config=await this.config();
+  this.paused=false;await this.store.write('worker.json',{...config,enabled:true});
+  const scheduled=async()=>{
+   const policy=await this.store.read('application-policy.json',{});
+   if(policy.watchQueueEnabled && policy.submissionMode==='automatic'){
+    if(!this.running){this.status.state='idle';this.status.stage='waiting for eligible postings';await this.persist();}
+    return this.status;
+   }
+   return this.cycle();
+  };
+  clearInterval(this.timer);
+  this.timer=setInterval(()=>scheduled().catch(()=>{}),config.intervalMinutes*60000);this.timer.unref();
+  this.status.state='idle';await this.persist();return scheduled();
+ }
  async pause(){this.pauseRevision++;this.paused=true;clearInterval(this.timer);this.timer=null;await this.store.write('worker.json',{...await this.config(),enabled:false});this.status.pauseRequested=this.running;this.status.state=this.running?'pausing':'paused';await this.persist();return this.status;}
  async stop(){await this.pause();if(this.running)throw Error('Worker is finishing its current operation; browser preserved');if(this.adapter)await this.adapter.close();this.adapter=null;}
  async discover(){
@@ -178,7 +193,7 @@ export class MosaicWorker {
   this.cycle({jobIds,expectedMode:submissionMode,onStarted:started.resolve}).catch(started.reject);
   return started.promise;
  }
- async cycle({discover=true,prepare=true,submit=true,jobIds,inboxOnly=false,expectedMode,onStarted}={}){
+ async cycle({discover=true,prepare=true,submit=true,jobIds,inboxOnly=false,expectedMode,onStarted,watchClaim}={}){
   if(this.running)throw Error('Worker already running');
   const pauseRevision=this.pauseRevision;
   this.running=true;
@@ -200,6 +215,12 @@ export class MosaicWorker {
    // Campaign targets stop automated application work. A manual Run only reads boards
    // and prepares local materials, so a completed submission campaign does not stop it.
    if(clickMode!=='manual' && await this.stopAtTarget())return this.status;
+   if(watchClaim){
+    this.status.stage='processing newly detected posting';
+    this.status.watchResult=await executeWatchedJob(this,watchClaim);
+    this.status.lastRun=new Date().toISOString();this.status.state='idle';this.status.stage='waiting for eligible postings';
+    return this.status;
+   }
    const notion=await this.store.read('notion-connection.json',{});
    if(!inboxOnly&&notion.enabled&&!this.paused){this.status.stage='Notion sync';await this.persist();const {syncNotion}=await import('./notion-sync.js');this.status.notion=await syncNotion({home:this.home,fetcher:this.fetcher});}
    if(discover&&!this.paused){this.status.stage='discovery';await this.persist();await this.discover();}

@@ -22,7 +22,7 @@ Discovery/import work without API keys. The standalone worker uses the rebuild's
    npm start -- configure-applications --profile /absolute/path/to/verified-application-profile.json --max-per-day 15 --daily-budget 1 --timezone America/Chicago --confirm reviewed
    ```
 
-   Existing application configuration is preserved rather than silently overwritten. The limit may be reduced to 1–15 daily attempts. Choose your own IANA timezone and budget. Initializing a workspace does not enable applications.
+   Existing application configuration is preserved rather than silently overwritten. The default daily allowance is 15. Choose an allowance from 1 to 300. Choose your own IANA timezone and budget. Initializing a workspace does not enable applications.
 
 5. Import your career snapshot or connect Notion directly through the dashboard with your own read-access integration credential. Refresh the source before a run. Notion text remains evidence; it does not approve new facts or a different PDF. A changed PDF, verified profile or search configuration invalidates prepared packets.
 
