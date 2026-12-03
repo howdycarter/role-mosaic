@@ -8,6 +8,8 @@ After discovery, use the [employer shortlist and outcome report](rebuild/README.
 
 Click **Run Mosaic** above **Needs your input** to scan your boards once using your saved search rules. In manual mode, Mosaic prepares local evidence packets and collects published Greenhouse questions for matching roles. Answer in the inbox and choose where Mosaic may reuse each answer. [Using the inbox](rebuild/README.md#greenhouse-inbox)
 
+The [always-on posting watcher](rebuild/README.md#always-on-posting-watcher-and-submission-queue) tracks newly eligible roles on public boards and feeds a durable native submission queue with configurable daily capacity up to 300.
+
 ## Quick start for a new applicant
 
 For forms and answers that need judgment, use the [Codex + Mosaic paired workflow](docs/CODEX_PAIRING.md). Unattended employer coverage remains experimental; passing fixtures does not prove a real employer accepted an application.

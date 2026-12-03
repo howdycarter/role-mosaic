@@ -34,7 +34,7 @@ nav{flex-wrap:wrap}
 </section>
 <details id="inboxTracking" class="inbox-reviews" hidden><summary id="inboxTrackingSummary">Application tracking</summary><div id="inboxTrackingList"></div></details>
 </div>
-<div class="panel"><strong id="summary">Loading your search…</strong><p id="rules"></p><p id="gate"></p><p id="discoveryState"></p></div>
+<div class="panel"><strong id="summary">Loading your search…</strong><p id="rules"></p><p id="gate"></p><p id="discoveryState"></p><p id="watchCounts" hidden></p><ul id="watchOpenings" aria-label="Latest eligible openings"></ul></div>
 <section class="panel"><h2>Research and preparation</h2><p id="workerState">Worker stopped</p><p>Manual final submission is the default. Mosaic prepares source-backed packets and selects a résumé for the role. Nothing is filled, uploaded or submitted in this mode.</p><nav><button id="prepareLocal">Prepare evidence packets</button><button id="refresh">Refresh job boards</button><button id="receiptRefresh">Refresh employer confirmations</button><button id="workerStart">Schedule research</button><button id="workerPause">Pause worker</button></nav><details><summary>Experimental automatic submission</summary><p>Automated browsers can identify themselves as automated. This may affect screening. No tool can guarantee interviews or prevent employer rejection. Automatic execution requires a current evidence review, matching approved track PDF and application authorization.</p><label>Approved résumé for automatic applications <select id="automaticTrack"></select></label><label><input id="automationRisk" type="checkbox" style="min-width:0"> I understand that browser automation is detectable.</label><nav><button id="automaticEnable" disabled>Enable experimental automatic mode</button><button id="automaticDisable">Use manual final submission</button><button id="workerSubmit">Run authorized automatic packets</button></nav></details><pre id="workerDetails"></pre></section><section class="panel"><h2>Evidence packets</h2><p>Each packet shows the requirements, source-backed proof, case studies and selected résumé. A draft is not approval or submission.</p><div id="qualityPackets"></div><pre id="evidenceIssues"></pre></section>
 <nav><button id="jobsTab">Opportunities</button><button id="resumeTab">Career history</button></nav>
 <p id="message" role="status"></p><section id="applications" class="panel"><h2>Application review</h2><p id="outcomes"></p>
@@ -311,6 +311,23 @@ if(typeof setInterval==='function'){
  void pollRun();
  setInterval(()=>{if(!document.hidden)void pollRun();},2000);
  window.addEventListener('focus',()=>void pollRun());
+}
+async function refreshWatchCounts(){
+ const response=await fetch('/api/watcher');if(!response.ok)return;
+ const w=await response.json(),line=$('watchCounts');if(!w.installed||!line)return;
+ line.hidden=false;
+ if(w.queueConfigured&&w.mode==='automatic')$('workerStart').textContent='Start submission queue';
+ else $('workerStart').textContent='Schedule research';
+ const openings=$('watchOpenings');openings.replaceChildren();
+ for(const job of w.latest||[]){
+  const item=document.createElement('li'),link=document.createElement('a');link.href=job.url;link.rel='noreferrer noopener';link.target='_blank';
+  link.textContent=job.company+' · '+job.title;item.append(link,' · detected '+new Date(job.detectedAt).toLocaleTimeString()+' · '+job.state);openings.append(item);
+ }
+ const age=w.lastCheck?Math.floor((Date.now()-w.lastCheck)/60000):null;
+ line.textContent='Posting watcher · '+w.newToday+' new today · '+w.eligibleToday+' newly eligible today · '+w.eligibleListed+' currently eligible · '+w.queued+' queued · '+w.initialized+'/'+w.boards+' boards initialized · '+w.failing+' failing · '+(age===null?'starting':age+' min since last check')+' · '+w.mode+' mode, daily limit '+w.dailyLimit+'.';
+}
+if(typeof window!=='undefined'&&typeof setInterval==='function'){
+ refreshWatchCounts().catch(()=>{});setInterval(()=>{if(!document.hidden)refreshWatchCounts().catch(()=>{});},30000);
 }
 let refreshingMail=false;
 async function refreshOutcomeView(){

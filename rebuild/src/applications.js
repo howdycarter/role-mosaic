@@ -203,9 +203,10 @@ export class ApplicationStore {
  async write(name,value){await mkdir(this.root,{recursive:true,mode:0o700});const dest=path.join(this.root,name),temp=dest+'.'+randomUUID()+'.tmp';await writeFile(temp,JSON.stringify(value,null,2)+'\n',{mode:0o600,flag:'wx'});await rename(temp,dest);}
  async lock(work){await mkdir(this.root,{recursive:true,mode:0o700});const file=path.join(this.root,'application-run.lock');let handle;try{handle=await open(file,'wx',0o600);}catch(e){if(e.code==='EEXIST')throw Error('Another application run owns this workspace; inspect its lock before recovery');throw e;}try{await handle.writeFile(JSON.stringify({createdAt:new Date().toISOString()}));await handle.close();return await work();}finally{await unlink(file);}}
 }
+export const maxDailySubmissions=300;
 async function prerequisites(store,now,updatedPolicy) {
  const [policy,search,connections,profile,history]=await Promise.all([updatedPolicy??store.read('application-policy.json',null),store.read('search.json',null),store.read('connections.json',null),store.read('application-profile.json',null),store.read('history.json',null)]);
- if(!policy?.enabled||policy.maxPerDay<1||policy.maxPerDay>15||!Number.isInteger(policy.maxPerDay)||!Number.isFinite(policy.dailyBudgetUsd)||policy.dailyBudgetUsd<0||typeof policy.timezone!=='string')throw Error('Enable application policy with 1–15 daily attempts and a nonnegative daily budget');
+ if(!policy?.enabled||policy.maxPerDay<1||policy.maxPerDay>maxDailySubmissions||!Number.isInteger(policy.maxPerDay)||!Number.isFinite(policy.dailyBudgetUsd)||policy.dailyBudgetUsd<0||typeof policy.timezone!=='string')throw Error('Enable application policy with 1–300 daily attempts and a nonnegative daily budget');
  dayAt(now,policy.timezone); // Validate timezone before any operation.
  if(!search||!connections||!profile?.verified||!Array.isArray(history))throw Error('Search, local history, verified application profile and approved PDF are required');
  let resumePath,resumeSha256;
@@ -271,7 +272,7 @@ function quotaDay(attempt,timezone){
  const createdAt=Date.parse(attempt.createdAt);
  return Number.isFinite(createdAt)?dayAt(new Date(createdAt),timezone):null;
 }
-function dailyQuotaReached(policy,history,attempts,day,currentAttemptId){
+export function dailyQuotaReached(policy,history,attempts,day,currentAttemptId){
  const used=attempts.filter(attempt=>
   (!currentAttemptId||attempt.id!==currentAttemptId) &&
   (policy.authorizationMode!=='search-rules'||['submitted','submission_unknown'].includes(attempt.status)) &&
@@ -685,7 +686,7 @@ export async function approveResume({home,confirm,now=()=>new Date()}) {
 }
 export async function configureApplications({home,profileFile,maxPerDay=15,dailyBudgetUsd=1,timezone='America/Chicago',confirm}) {
  if(confirm!=='reviewed')throw Error('Review your application facts and pass --confirm reviewed');
- if(!Number.isInteger(maxPerDay)||maxPerDay<1||maxPerDay>15||!Number.isFinite(dailyBudgetUsd)||dailyBudgetUsd<0)throw Error('Choose 1–15 daily attempts and a nonnegative budget');
+ if(!Number.isInteger(maxPerDay)||maxPerDay<1||maxPerDay>maxDailySubmissions||!Number.isFinite(dailyBudgetUsd)||dailyBudgetUsd<0)throw Error('Choose 1–300 daily attempts and a nonnegative budget');
  dayAt(new Date(),timezone);
  const store=new ApplicationStore(home);
  if(await store.read('application-profile.json',null)||await store.read('application-policy.json',null))throw Error('Application configuration already exists; preserve it and edit it deliberately');

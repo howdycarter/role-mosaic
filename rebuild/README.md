@@ -126,6 +126,29 @@ npm start -- status
 
 `report` produces a private local HTML file. `mark` changes bookkeeping only. The server binds to loopback, rejects other Host headers, and requires an exact Origin and session token for writes. Keep it local; this is not a hosted multi-user application. Restart the server after editing configuration.
 
+## Always-on posting watcher and submission queue
+
+On Linux, install the watcher from the repository root with an initialized private workspace and Node 22.13+ with `node:sqlite` available. The service polls public boards independently and stores its observations in `posting-watch.sqlite` inside the workspace.
+
+```bash
+python3 scripts/install-linux-watcher.py --workspace /absolute/path/to/workspace --node /absolute/path/to/node
+systemctl --user status role-mosaic-watcher.service
+```
+
+Priority boards are polled every minute, and the remaining boards every ten minutes. The watcher initially prioritizes up to twenty sources with the most listed search matches. A private `watcher.json` can override them with `{"priorityBoards":["greenhouse/example"]}`. Requests are paced by provider, reuse available HTTP cache validators, and back off after failures or rate limits. Polling cadence is a target. The provider controls when a listing first becomes public.
+
+The dashboard and `GET /api/watcher` show unique newly observed postings, newly eligible postings in the workspace timezone, current eligible inventory, queue counts, and the latest eligible links. Initial snapshots establish a baseline. A queued posting must match the saved search, have a supported posting URL and have no known prior application. Final eligibility, the approved résumé, and employer form requirements are checked by the native worker. The daily full discovery can continue to populate the complete opportunities view.
+
+To stage the queue in an existing manual workspace, use the same `ROLEMOSAIC_HOME` as the dashboard and run this command from `rebuild/`.
+
+```bash
+npm start -- configure-watch-queue --max-per-day 300
+```
+
+Staging sets the ceiling. To activate delivery, approve a track PDF, explicitly authorize automatic applications for the desired track and limits, and start the scheduled native worker. Under queue configuration, the scheduler consumes freshly eligible postings for that track with a durable per-posting lease. The existing daily quota includes uncertain submissions. The worker rechecks authority and eligibility immediately before submission. The existing receipt ledger controls recovery after interruption. Checkpointed holds and uncertain submissions retain their existing review and reconciliation workflows. The default limit for other workspaces remains 15.
+
+For a local load test using synthetic employer receipts, run `node --test rebuild/test/posting-watch.test.js` from the repository root. To stop the Linux watcher, use `systemctl --user disable --now role-mosaic-watcher.service`. Preserve its SQLite database with its WAL files using an SQLite-aware backup or stop both the dashboard and watcher before copying.
+
 ## Optional Notion snapshot
 
 Export your page to Markdown, or use an already connected Notion tool to retrieve it into a local file:

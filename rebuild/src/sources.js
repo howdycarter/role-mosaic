@@ -80,6 +80,10 @@ export function employerPostingUrl(boardType,raw,sourceId) {
  return url.href;
 }
 export async function fetchBoard(board, fetcher = fetch) {
+  return (await fetchBoardSnapshot(board,fetcher)).jobs;
+}
+
+export async function fetchBoardSnapshot(board, fetcher = fetch, validators = {}) {
   if (!allowed.has(board.type) || !/^[a-zA-Z0-9_. -]{1,100}$/.test(board.slug)) throw new Error('Invalid board type or slug');
   const slug=encodeURIComponent(board.slug);
   const endpoints = {
@@ -87,8 +91,19 @@ export async function fetchBoard(board, fetcher = fetch) {
     lever: `https://api.lever.co/v0/postings/${slug}?mode=json`,
     ashby: `https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`,
   };
-  const response = await fetcher(endpoints[board.type], { signal: AbortSignal.timeout(15000), redirect: 'error' });
-  if (!response.ok) throw new Error(`${board.type}/${board.slug}: HTTP ${response.status}`);
+  const headers={};
+  if(validators.etag)headers['If-None-Match']=validators.etag;
+  if(validators.modified)headers['If-Modified-Since']=validators.modified;
+  const response = await fetcher(endpoints[board.type], { ...(Object.keys(headers).length?{headers}:{}), signal: AbortSignal.timeout(15000), redirect: 'error' });
+  const etag=response.headers?.get?.('etag')||null, modified=response.headers?.get?.('last-modified')||null;
+  if(response.status===304 && Object.keys(headers).length)return {unchanged:true,etag:etag||validators.etag,modified:modified||validators.modified};
+  if (!response.ok) {
+    const error=new Error(board.type+'/'+board.slug+': HTTP '+response.status);
+    error.status=response.status;
+    const retry=response.headers?.get?.('retry-after');
+    if(retry)error.retryMs=/^\d+$/.test(retry)?Number(retry)*1000:Math.max(0,Date.parse(retry)-Date.now());
+    throw error;
+  }
   const body = await response.json();
   const rows = board.type === 'lever' ? body : body.jobs;
   if (!Array.isArray(rows)) throw new Error('Unexpected board response');
@@ -104,6 +119,9 @@ export async function fetchBoard(board, fetcher = fetch) {
       ...(board.type==='ashby' && j.secondaryLocations?.length ? {locationOptions:[j.location,...j.secondaryLocations.map(option=>option.location)]} : {}),
       url: employerPostingUrl(board.type,j.absolute_url || j.hostedUrl || j.jobUrl,j.id),
       source: `${board.type}/${board.slug}`, seenAt,
+      ...(board.type==='ashby' && Number.isFinite(Date.parse(j.publishedAt)) ? {lastPublishedAt:j.publishedAt} : {}),
+      ...(board.type==='greenhouse' && Number.isFinite(Date.parse(j.first_published)) ? {publishedAt:j.first_published} : {}),
+      ...(board.type==='greenhouse' && Number.isFinite(Date.parse(j.updated_at)) ? {employerUpdatedAt:j.updated_at} : {}),
       description: j.content || j.descriptionPlain || j.descriptionHtml || j.description || '',
       sourceId: String(j.id),
       compensation: board.type==='ashby'?(ashbySalary(j.compensation)||ashbyDescriptionSalary(j,location)):caylent?caylentAnnualBase(j.content):salaryFromText(j.content || j.descriptionPlain || j.descriptionHtml || ''),
@@ -112,7 +130,7 @@ export async function fetchBoard(board, fetcher = fetch) {
   for(const job of jobs){
     if(typeof job.title!=='string'||!job.title.trim())throw new Error('Incomplete employer posting in board response');
   }
-  return jobs;
+  return {jobs,etag,modified,unchanged:false};
 }
 
 export async function livePostingEvidence(job,fetcher=fetch,rules={}){
