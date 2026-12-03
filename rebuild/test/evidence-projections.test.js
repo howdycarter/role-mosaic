@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {evidenceForTrack,makeEvidenceProjection,loadEvidence,qualityDigest} from '../src/quality.js';
+import {evidenceForTrack,makeEvidenceProjection,loadEvidence,qualityDigest,selectCaseStudy} from '../src/quality.js';
 import {makeRoleReview} from '../src/packets.js';
 import {reviewWithEvidence} from '../src/evidence-review.js';
 
@@ -33,6 +33,9 @@ test('a track can use only selected verified claims and intact cases without exp
   assert.throws(()=>makeEvidenceProjection(baseline,'engineering',[ids[0]],['demo']),/every verified fact/);
   assert.throws(()=>makeEvidenceProjection(baseline,'engineering',[...ids,'invented'],['demo']),/missing/);
   const selection=makeEvidenceProjection(baseline,'engineering',ids,['demo']);
+  // A separately imported portfolio can supply the case used by the application worker.
+  await writeFile(baseFile,JSON.stringify({...data,caseStudies:[cases[0]]}));
+  await writeFile(path.join(home,'portfolio-evidence.json'),JSON.stringify({caseStudies:[cases[1]]}));
   await writeFile(file,JSON.stringify(selection));
   const loaded=await loadEvidence(home),engineering=evidenceForTrack(loaded,'engineering');
   assert.equal(loaded.digest,baseline.digest);
@@ -42,6 +45,8 @@ test('a track can use only selected verified claims and intact cases without exp
     assert.equal(reviewWithEvidence(jobs[track],loaded,resumes[track],reviews).assessment.ready,true);
   }
   assert.notEqual(engineering.digest,baseline.digest);
+  assert.equal(selectCaseStudy(jobs.engineering,baseline),null);
+  assert.equal(selectCaseStudy(jobs.engineering,loaded).id,'demo');
   assert.deepEqual(engineering.facts.filter(f=>f.tracks.includes('engineering')).map(f=>f.id),ids);
   assert.deepEqual(engineering.facts[1].capabilities,facts[1].capabilities);
   assert.equal(engineering.facts[1].text,facts[1].quote);
@@ -60,7 +65,7 @@ test('a track can use only selected verified claims and intact cases without exp
   }
   await writeFile(file,JSON.stringify(selection));
   await writeFile(source,text+'\nnew edition');data.sources[0].sha256=qualityDigest(text+'\nnew edition');
-  await writeFile(baseFile,JSON.stringify(data));
+  await writeFile(baseFile,JSON.stringify({...data,caseStudies:[cases[0]]}));
   assert.ok(evidenceForTrack(await loadEvidence(home),'engineering').projectionError);
   await writeFile(source,'unverified');
   assert.equal(evidenceForTrack(await loadEvidence(home),'engineering').caseStudies.length,0);

@@ -29,6 +29,8 @@ test('local app serves state and refuses unauthorized writes',async()=>{
   assert.equal((await fetch(url+'/api/record-outcome',{method:'POST',body:JSON.stringify(outcome)})).status,403);
   assert.equal((await fetch(url+'/api/record-outcome',{method:'POST',headers,body:JSON.stringify(outcome)})).status,200);
   const updated=await(await fetch(url+'/api/state')).json();assert.equal(updated.outcomes.first30Days.advanced,1);assert.equal(updated.applications.attempts[0].canRecordOutcome,true);
+  const live=await(await fetch(url+'/api/application-outcomes')).json();
+  assert.deepEqual(live.outcomes,updated.outcomes);assert.deepEqual(live.mail,updated.mail);
   const {digest}=await import('../src/applications.js');
   const profile={verified:true,facts:{fullName:'Example Person',email:'example@example.invalid'}};
   const settings={enabled:false,submissionMode:'manual',verifiedProfileSha256:digest(profile),maxPerDay:15,dailyBudgetUsd:1,timezone:'America/Chicago'};

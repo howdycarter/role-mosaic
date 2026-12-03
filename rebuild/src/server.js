@@ -2,7 +2,8 @@ import {answerGreenhouseQuestion,forgetGreenhouseAnswer,decidePostingPermission}
 import {inboxRoleReview,saveInboxRoleReview,saveEvidenceReplies} from './inbox-role-review.js';
 import {readDecisionInbox} from './decision-inbox.js';
 import {checkPacketQuestions,isHostedGreenhouseJob} from './manual-greenhouse-questions.js';
-import {confirmedReceipt,recordOutcome,summarizeOutcomes} from './outcomes.js';
+import {confirmedReceipt,recordManualReceipt,recordOutcome,summarizeOutcomes} from './outcomes.js';
+import {mailReport} from './application-mail.js';
 import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
@@ -16,7 +17,7 @@ import {syncNotion} from './notion-sync.js';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import {prepareQualityPackets,refreshPacket,packetHtml} from './packets.js';
-import {roleTrack,selectTrackResume,tracks} from './quality.js';
+import {roleTrack,loadEvidence,selectTrackResume,tracks} from './quality.js';
 function clickScope(policy) {
  const grant=policy.standingAuthorization;
  if(!policy.enabled || policy.submissionMode!=='automatic' || policy.authorizationMode!=='search-rules' || !grant?.enabled)return null;
@@ -47,6 +48,10 @@ function continueInbox(jobIds) {
   worker.status.error = error.message;
   worker.persist().catch(() => {});
  });
+}
+async function outcomeView(ledger,history) {
+ const report=await mailReport({read},ledger,history);
+ return {outcomes:summarizeOutcomes(report.ledger,report.events),mail:report.mail};
 }
 async function body(req,limit=10000){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>limit)throw Error('Request too large')}try{return JSON.parse(raw||'{}')}catch{throw Error('Malformed JSON request')}}
 const server=http.createServer(async(req,res)=>{
@@ -82,19 +87,24 @@ const server=http.createServer(async(req,res)=>{
     return send(200,{status:'ok',submissionMode:policy.submissionMode==='automatic'?'automatic':'manual',applicationEnabled:policy.enabled===true,workerEnabled:workerConfig.enabled===true,workerRunning:worker.running,recordsValid:true});
    }catch{return send(503,{status:'error',recordsValid:false});}
   }
+  if(req.method==='GET'&&req.url==='/api/application-outcomes'){
+   const [ledger,history]=await Promise.all([read('application-ledger.json',[]),read('history.json',[])]);
+   return send(200,await outcomeView(ledger,history));
+  }
   if(req.method==='GET'&&req.url==='/api/state') {
    const [jobs,config,history,resume,connections,career,applicationPlan,applicationLedger]=await Promise.all([read('jobs.json',[]),read('search.json',starterSearch),read('history.json',[]),read('notion-resume.json',null),read('connections.json',{}),read('career-history.json',null),read('application-plan.json',{packets:[],held:[]}),read('application-ledger.json',[])]);
    const approvals=await read('application-approvals.json',[]),notion=await read('notion-connection.json',{}),policy=await read('application-policy.json',{});
    const quality=await read('quality-packets.json',{packets:[],evidenceIssues:[]}),submissionMode=policy.submissionMode==='automatic'?'automatic':'manual';
-   quality.packets=await Promise.all(quality.packets.map(p=>refreshPacket(home,p,{jobs,config,history,ledger:applicationLedger})));
+   const evidence=await loadEvidence(home);
+   quality.packets=await Promise.all(quality.packets.map(p=>refreshPacket(home,p,{jobs,config,history,ledger:applicationLedger,evidence})));
    const lookup=createHistoryLookup(history);
    const approvedTracks=(await Promise.all(tracks.map(t=>selectTrackResume(home,t)))).filter(r=>r.status==='approved').map(({track,sha256,filename})=>({track,sha256,filename}));
-   const outcomes=summarizeOutcomes(applicationLedger,await read('application-outcomes.json',[]));
-   return send(200,{outcomes,approvedTracks,clickScope:clickScope(policy),discovery:await read('discovery-state.json',null),jobs:jobs.map(({description,...j})=>({...j,track:roleTrack(j.title),fit:evaluate(j,config),previous:!!lookup(j)})).sort((a,b)=>
+   const report=await outcomeView(applicationLedger,history);
+   return send(200,{...report,approvedTracks,clickScope:clickScope(policy),portfolioChoices:evidence.caseStudies.map(({id,title,url})=>({id,title:title||id,url})),discovery:await read('discovery-state.json',null),jobs:jobs.map(({description,...j})=>({...j,track:roleTrack(j.title),fit:evaluate(j,config),previous:!!lookup(j)})).sort((a,b)=>
     Number(b.listingState!=='unlisted')-Number(a.listingState!=='unlisted') ||
     Number(b.fit.disposition==='match')-Number(a.fit.disposition==='match') ||
     b.fit.score-a.fit.score || Number(a.previous)-Number(b.previous) ||
-    String(b.firstSeen||'').localeCompare(String(a.firstSeen||''))),qualityPackets:quality.packets.map(p=>({id:p.id,job:p.job,canCheckQuestions:!p.stale&&isHostedGreenhouseJob(p.job.url),track:p.quality.track,ready:p.quality.ready,reasons:p.quality.reasons,missingRequirements:p.quality.missingRequirements,resume:p.quality.resume,proofCount:p.proofPoints.length,caseStudyCount:p.caseStudies.length})),evidenceIssues:quality.evidenceIssues||[],submissionMode,config,resume,career,authorizationMode:policy.authorizationMode||'per-posting-packet',boards:connections.boards||[],historyCount:history.length,busy:busy||worker.running,lastRun,worker:worker.status,workerConfig:await worker.config(),notion:{mode:notion.enabled?'direct integration':'saved snapshot',pageId:notion.pageId||null},applications:{packets:applicationPlan.packets.filter(p=>!applicationLedger.some(a=>a.packetDigest===p.digest)).map(p=>({id:p.id,company:p.job.company,title:p.job.title,url:p.job.url,salary:p.salary,resumeFilename:p.resumeFilename,fields:p.fields,answersPreview:p.answersPreview||[],expiresAt:p.expiresAt,approved:approvals.some(a=>a.approved&&a.packetDigest===p.digest&&Date.parse(a.expiresAt)>Date.now())})),held:applicationPlan.held,attempts:applicationLedger.map(a=>({id:a.id,canRecordOutcome:!!confirmedReceipt(a),company:a.company,title:a.title,status:a.status,reason:a.reason||'',createdAt:a.createdAt,canVerifyEmail:a.status==='submission_unknown'&&a.emailVerificationPending===true&&!!a.verificationCheckpoint&&!!worker.adapter?.preservedPage?.(a,{exact:true}),canResume:submissionMode==='automatic'&&a.status==='held'&&(policy.authorizationMode==='search-rules'&&policy.standingAuthorization?.enabled===true||applicationPlan.packets.some(p=>p.digest===a.packetDigest&&Date.parse(p.expiresAt)>Date.now()))}))},applicationStatus:submissionMode==='manual'?'Manual final submission. Mosaic prepares local evidence packets without filling, uploading or submitting. Existing receipts and explicitly authorized original-form verification remain available.':'Experimental automatic submission. Browser automation is detectable; current evidence, exact track PDF and authorization checks still apply. Only employer confirmation counts as submitted.'});
+    String(b.firstSeen||'').localeCompare(String(a.firstSeen||''))),qualityPackets:quality.packets.map(p=>({id:p.id,job:p.job,canCheckQuestions:!p.stale&&isHostedGreenhouseJob(p.job.url),track:p.quality.track,ready:p.quality.ready,reasons:p.quality.reasons,missingRequirements:p.quality.missingRequirements,resume:p.quality.resume,proofCount:p.proofPoints.length,stale:p.stale,caseStudyCount:p.caseStudies.length,caseStudy:p.caseStudies[0]||null})),evidenceIssues:quality.evidenceIssues||[],submissionMode,config,resume,career,authorizationMode:policy.authorizationMode||'per-posting-packet',boards:connections.boards||[],historyCount:history.length,busy:busy||worker.running,lastRun,worker:worker.status,workerConfig:await worker.config(),notion:{mode:notion.enabled?'direct integration':'saved snapshot',pageId:notion.pageId||null},applications:{packets:applicationPlan.packets.filter(p=>!applicationLedger.some(a=>a.packetDigest===p.digest)).map(p=>({id:p.id,company:p.job.company,title:p.job.title,url:p.job.url,salary:p.salary,resumeFilename:p.resumeFilename,fields:p.fields,answersPreview:p.answersPreview||[],caseStudy:p.caseStudy||null,expiresAt:p.expiresAt,approved:approvals.some(a=>a.approved&&a.packetDigest===p.digest&&Date.parse(a.expiresAt)>Date.now())})),held:applicationPlan.held,attempts:applicationLedger.map(a=>({id:a.id,canRecordOutcome:!!confirmedReceipt(a),company:a.company,title:a.title,status:a.status,reason:a.reason||'',createdAt:a.createdAt,canVerifyEmail:a.status==='submission_unknown'&&a.emailVerificationPending===true&&!!a.verificationCheckpoint&&!!worker.adapter?.preservedPage?.(a,{exact:true}),canResume:submissionMode==='automatic'&&a.status==='held'&&(policy.authorizationMode==='search-rules'&&policy.standingAuthorization?.enabled===true||applicationPlan.packets.some(p=>p.digest===a.packetDigest&&Date.parse(p.expiresAt)>Date.now()))}))},applicationStatus:submissionMode==='manual'?'Manual final submission. Mosaic prepares local evidence packets without filling, uploading or submitting. Existing receipts and explicitly authorized original-form verification remain available.':'Experimental automatic submission. Browser automation is detectable; current evidence, exact track PDF and authorization checks still apply. Only employer confirmation counts as submitted.'});
   }
   if(req.method==='POST') {
    if(req.headers['x-rolemosaic-token']!==token||req.headers.origin!==`http://${req.headers.host}`)return send(403,{error:'Invalid local session'});
@@ -160,6 +170,10 @@ const server=http.createServer(async(req,res)=>{
     if(req.url==='/api/inbox/role-review'){
      try { return send(200,await saveInboxRoleReview(worker.store,await body(req,100000))); }
      catch(error){return send(409,{error:error.message});}
+    }
+    if(req.url==='/api/manual-receipt'){
+     const saved=await recordManualReceipt(home,await body(req));
+     return send(200,{output:saved.recorded?'Confirmed manual application recorded.':'This posting already has a confirmed application.'});
     }
     if(req.url==='/api/record-outcome'){
      const result=await recordOutcome(home,await body(req));

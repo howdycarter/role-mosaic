@@ -111,7 +111,9 @@ async function verifyEvidenceBundle(home,data){
  return {facts,caseStudies,issues,digest:qualityDigest({data,validSources:[...texts.keys()],validFacts:facts.map(f=>f.id)}),configured:(data.sources||[]).length>0,sourceHashes};
 }
 export async function loadEvidence(home){
- const data=await json(home,'career-evidence.json',{sources:[],facts:[],caseStudies:[]});
+ const career=await json(home,'career-evidence.json',{sources:[],facts:[],caseStudies:[]});
+ const portfolio=await json(home,'portfolio-evidence.json',null);
+ const data=portfolio ? Object.fromEntries(['sources','facts','caseStudies'].map(key=>[key,[...(career[key]||[]),...(portfolio[key]||[])]])) : career;
  const base=await verifyEvidenceBundle(home,data);
  const projections={};
  await Promise.all(tracks.map(async track=>{
@@ -172,10 +174,44 @@ export async function selectTrackResume(home,track){
   return {track,status:approved?'approved':'draft',sha256:v.sha256,path:file,filename:path.basename(file),reason:approved?'Exact track PDF approved':'Draft requires exact-PDF approval'};
  }catch{return {track,status:'changed',reason:'Registered PDF or approval is missing or changed'}}
 }
+// Match whole phrases so, for example, "AI" never matches "retail".
+function normalizedWords(value) {
+ return ' '+htmlText(String(value ?? '')).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()+' ';
+}
+export function selectCaseStudy(job, evidence) {
+ const track=roleTrack(job.title || '');
+ evidence=evidenceForTrack(evidence,track);
+ const usable=new Set(evidence.facts.filter(f=>f.tracks.includes(track)).map(f=>f.id));
+ let benefits=false;
+ const roleLines=htmlText(htmlText(job.description||'')).split(/\n+/).filter(raw=>{
+  const line=raw.trim();
+  if(/^(?:what you(?:’|')ll do|what you.will do|responsibilities|requirements|qualifications|about (?:the|this) role|what we.re looking for|your (?:impact|role)|who you are)\b/i.test(line))benefits=false;
+  if(/^(?:our |your )?(?:benefits|perks|total rewards|compensation(?: and benefits)?|equal (?:employment )?opportunity)(?:\b.{0,45})?[:.!]?$/i.test(line))benefits=true;
+  return !benefits && !/equal opportunity|reasonable accommodations?|our hiring process|our recruiting (?:team|process)|applicants (?:will be|are) considered|during (?:the|our) interview process|total rewards|employer contributions?|health (?:insurance|coverage)|dental (?:and |or )?vision|compensation package|medical,? dental|401\(?k\)?|benefits (?:include|below)|paid (?:parental )?leave/i.test(line);
+ });
+ const title=normalizedWords(job.title), description=normalizedWords(roleLines.join(' '));
+ const candidates=evidence.caseStudies.filter(c=>c.tracks.includes(track)&&c.evidenceIds.every(id=>usable.has(id)));
+ const ranked=candidates.map(c=>{
+  let score=0; const matched=[];
+  for(const term of new Set([c.title,...(c.keywords || [])].filter(Boolean))){
+   const phrase=normalizedWords(term);
+   if(!phrase.trim())continue;
+   const weight=phrase.trim().includes(' ')?3:2;
+   if(title.includes(phrase)){score+=weight*3;matched.push(term);}
+   else if(description.includes(phrase)){score+=weight;matched.push(term);}
+  }
+  const preferred=c.defaultTracks?.includes(track)===true;
+  // A lone generic word in the description is weaker than the track's primary example.
+  return {c,score:score+(preferred?2:0),matched,preferred};
+ }).sort((a,b)=>b.score-a.score || Number(b.preferred)-Number(a.preferred) || a.c.id.localeCompare(b.c.id));
+ if(!ranked.length)return null;
+ const {c,matched}=ranked[0];
+ return {...c,title:c.title||c.id,matchReason:matched.length?'Posting mentions '+matched.slice(0,4).join(', '):'Closest example for the '+track+' track'};
+}
 export function assessQuality(job,evidence,{resume,review,now=new Date()}={}){
  const track=roleTrack(job.title||'');
  evidence=evidenceForTrack(evidence,track);
- const facts=evidence.facts.filter(f=>f.tracks.includes(track)),requirements=roleRequirements(job).map(r=>bindRequirement(r,facts)),missingRequirements=requirements.filter(r=>!r.evidenceIds.length),caseStudies=evidence.caseStudies.filter(c=>c.tracks.includes(track)&&c.evidenceIds.every(id=>facts.some(f=>f.id===id))),reasons=[];
+ const facts=evidence.facts.filter(f=>f.tracks.includes(track)),requirements=roleRequirements(job).map(r=>bindRequirement(r,facts)),missingRequirements=requirements.filter(r=>!r.evidenceIds.length),caseStudies=[selectCaseStudy(job,evidence)].filter(Boolean),reasons=[];
  if(evidence.projectionError)reasons.push(evidence.projectionError);
  if(!track)reasons.push('Different profession or unsupported role track');
  if(!facts.length)reasons.push('No source-backed evidence for this track');
