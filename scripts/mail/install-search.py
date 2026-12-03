@@ -21,7 +21,7 @@ if (!Number.isSafeInteger(since) || since <= 0 || since > Date.now()/1000 ||
 const names = companies.map(c => '"'+c+'"').join(' ');
 const terms = '{application applying applied candidacy candidate interview screen recruiter recruiting hiring offer onboarding "start date" "join our team" "meeting with" "speaking with" "next steps" "your availability" from:ashbyhq.com from:greenhouse-mail.io from:lever.co from:gem.com}';
 const query = 'in:anywhere after:'+since+' {'+names+'} '+terms;
-const params = [['q',query],['includeSpamTrash','true'],['maxResults','500'],['fields','messages(id,threadId),nextPageToken'],['pageToken',page]];
+const params = [['q',query],['includeSpamTrash','true'],['maxResults','500'],['fields','messages(id,threadId),nextPageToken,resultSizeEstimate'],['pageToken',page]];
 return [{json:{url:'https://gmail.googleapis.com/gmail/v1/users/me/messages?'+params.map(([k,v])=>k+'='+encodeURIComponent(v)).join('&')}}];
 """
 def main():

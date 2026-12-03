@@ -30,7 +30,7 @@ def search(names, since):
         request = Request("http://127.0.0.1:5678/webhook/mosaic-application-mail-search", data=payload,
                           headers={"Content-Type":"application/json","X-Mail-Reader":gate})
         with collector.LOCAL.open(request,timeout=130) as response: page=json.load(response)
-        if not isinstance(page,dict) or not any(k in page for k in ("messages","nextPageToken")) and page!={}:
+        if not isinstance(page,dict) or ("messages" not in page and "nextPageToken" not in page and page.get("resultSizeEstimate") != 0 and page != {}):
             raise RuntimeError("Invalid Gmail search response")
         yield from page.get("messages",[])
         token=page.get("nextPageToken")
