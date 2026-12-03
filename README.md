@@ -10,6 +10,8 @@ Click **Run Mosaic** above **Needs your input** to scan your boards once using y
 
 The [always-on posting watcher](rebuild/README.md#always-on-posting-watcher-and-submission-queue) tracks newly eligible roles on public boards and feeds a durable native submission queue with configurable daily capacity up to 300.
 
+For résumé writing, portfolio selection, and application evidence review, see the [résumé tailoring toolkit](docs/RESUME_TAILORING.md).
+
 ## Quick start for a new applicant
 
 For forms and answers that need judgment, use the [Codex + Mosaic paired workflow](docs/CODEX_PAIRING.md). Unattended employer coverage remains experimental; passing fixtures does not prove a real employer accepted an application.
