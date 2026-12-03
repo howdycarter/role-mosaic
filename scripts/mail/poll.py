@@ -60,6 +60,7 @@ def metadata(message, config):
     known=any(domain==d or domain.endswith("."+d) for d in config["domains"])
     if not known and not re.search(r'interview|application|offer letter|your start date|thank you for applying',subject,re.I):return
     return {"id":message["id"],"thread":message["threadId"],"date":dt.datetime.fromtimestamp(int(message["internalDate"])/1000,dt.timezone.utc).date().isoformat(),
+            "receivedAt":dt.datetime.fromtimestamp(int(message["internalDate"])/1000,dt.timezone.utc).isoformat(),
             "from":get("from"),"domain":domain,"details":known,"authenticated":True,"recipient":True,"subject":html.unescape(subject),"text":html.unescape(message.get("snippet",""))}
 
 def main():

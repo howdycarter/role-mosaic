@@ -41,6 +41,7 @@ nav{flex-wrap:wrap}
 <div id="caseTotals"></div><details id="application-outcomes" open><summary>Application outcomes</summary>
 <label>Show <select id="stageFilter"><option value="all">All confirmed applications</option><option value="interview-invite">Interview invitations</option><option value="interview">Interviews held</option><option value="offer">Offers</option><option value="hired">Hires</option><option value="none">No response recorded</option></select></label>
 <p id="mailSync"></p><section id="unlinkedHiring" hidden><h3>Employer activity awaiting a posting link</h3><div id="unlinkedRows"></div></section><details id="uncertainMail" hidden><summary>Applications awaiting confirmation</summary><div id="uncertainList"></div></details><details id="mailReview" hidden><summary>Emails needing review</summary><div id="mailItems"></div></details>
+<details id="awaitingMail" hidden><summary>Reviewed emails awaiting posting evidence</summary><div id="awaitingMailRows"></div></details>
 <details id="reviewHistory" hidden><summary>Reviewed email matches</summary><div id="reviewDecisions"></div></details>
 <div id="outcomeRows"></div></details>
 <details><summary>Record a confirmed application from outside Mosaic</summary><form id="externalReceipt">
@@ -211,8 +212,11 @@ function renderOutcomeRows(){
  for(const app of o.applications){
   if(filter==='none'&&app.timeline.length || filter!=='none'&&filter!=='all'&&!app.timeline.some(e=>e.stage===filter))continue;
   const row=el('article','');row.append(el('h3',app.company+' · '+app.title),el('p',(app.emailConfirmed?'Confirmed by employer email on ':'Submitted ')+app.date));
-  if(app.caseStudy){const label=el('p',app.caseStudyUse==='included'?'Included case study: ':'Selected case study (inclusion unconfirmed or unavailable): ');label.append(caseLink(app.caseStudy));row.append(label);}
+  if(app.sentCases?.length){const label=el('p','Included case studies: ');app.sentCases.forEach((c,i)=>{if(i)label.append(' · ');label.append(caseLink(c));});row.append(label);}
+  else if(app.caseStudy){const label=el('p',app.caseStudyUse==='included'?'Included case study: ':'Selected case study (inclusion unconfirmed or unavailable): ');label.append(caseLink(app.caseStudy));row.append(label);}
   else row.append(el('p',app.caseStudyUse==='mixed'?'Different materials recorded for this posting':app.caseStudyUse==='not-included'?'Case study not included':'Case study unknown'));
+  if(app.homepageField)row.append(el('p','The recorded application included the portfolio homepage.'));
+  if(app.resumeHomepage)row.append(el('p','The receipt-linked résumé lists the portfolio homepage.'));
   const posting=el('a','Open employer posting');posting.href=app.url;posting.target='_blank';posting.rel='noreferrer noopener';row.append(posting);
   if(app.gmailId)row.append(document.createTextNode(' · '),emailLink(app.gmailId,'Open employer receipt'));
   if(!app.timeline.length)row.append(el('p','No employer response recorded'));
@@ -261,7 +265,16 @@ function renderOutcomes(){
   row.append(emailLink(d.id,'Open email'));decisionsList.append(row);
  }
  const uncertain=mail.unresolved||[];
- $('uncertainMail').hidden=!uncertain.length;$('uncertainList').replaceChildren(...uncertain.map(a=>el('p',a.company+' · '+a.title+(a.reason?' · Checked '+a.checkedOn+' · '+a.reason:''))));
+ $('uncertainMail').hidden=!uncertain.length;
+ $('uncertainList').replaceChildren(...uncertain.map(a=>{
+  const row=el('p',a.company+' · '+a.title+(a.reason?' · Checked '+a.checkedOn+' · '+a.reason:''));
+  if(a.submissionEvidence)row.append(' · '+a.submissionEvidence);
+  if(a.sentGmailId)row.append(' · ',emailLink(a.sentGmailId,'Open sent application'));
+  if(a.sourceUrl && !a.sentGmailId)row.append(' · ',caseLink({title:'Application log',url:a.sourceUrl}));
+  for(const c of a.sentCases||[])row.append(' · ',caseLink(c));
+  if(a.homepageField)row.append(' · Portfolio homepage included');
+  return row;
+ }));
  if(mail.lastSuccess && Date.now()-Date.parse(mail.lastSuccess)>75*60*1000)$('mailSync').append(' Email check overdue.');
  $('mailReview').hidden=!review.length;
  const items=$('mailItems');items.replaceChildren();
@@ -269,6 +282,13 @@ function renderOutcomes(){
   const p=el('p',r.date+' · '+r.companies.join(', ')+' · '+r.reason+' · ');
   p.append(emailLink(r.id,'Open email'));items.append(p);
  }
+ const awaiting=mail.awaitingEvidence||[];
+ $('awaitingMail').hidden=!awaiting.length;
+ $('awaitingMail').querySelector('summary').textContent='Reviewed emails awaiting posting evidence ('+awaiting.length+')';
+ $('awaitingMailRows').replaceChildren(...awaiting.map(r=>{
+  const row=el('p',r.date+' · '+r.companies.join(', ')+' · '+r.reason+' ');
+  row.append(emailLink(r.id,'Open reviewed email'));return row;
+ }));
  const m=o.first30Days;
  const summary=[o.confirmed+' confirmed postings',o.unresolved+' uncertain',o.noRecordedOutcome+' with no recorded outcome'];
  const observations=Object.entries(o.observed).filter(([,count])=>count).map(([stage,count])=>count+' '+stage.replace('-',' '));

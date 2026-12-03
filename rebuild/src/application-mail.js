@@ -29,7 +29,13 @@ export async function withArchivedReceipts(store,native) {
  const known=new Set(native.filter(confirmedReceipt).map(a=>key(a.url)));
  const state=await store.read('application-email.json',{});
  const archive=[...await store.read('application-mail-archive.json',[]),...(state.reviewedPostings||[])];
- return [...native,...archive.filter(a=>confirmedReceipt(a)&&!known.has(key(a.url)))];
+ const imported=await store.read('application-material-records.json',{});
+ const rows=[...native,...archive.filter(a=>confirmedReceipt(a)&&!known.has(key(a.url))),...(imported.external||[])];
+ return rows.map(a=>{
+  const material=typeof a.id==='string' ? imported.historical?.[a.id.replace(/^archive:/,'')] : undefined;
+  if(!material || !confirmedReceipt(a) || !samePosting(a.url,material.url) || a.resumeSha256!==material.resumeSha256)return a;
+  return {...a,homepageField:material.homepageField===true,resumeHomepage:material.resumeHomepage===true};
+ });
 }
 export function targets(native, history, config={}) {
  const postings = new Map();
@@ -127,7 +133,7 @@ export function assessMail(m, postings, history=[], bindings=[]) {
  const explicit=[...String(m.text).matchAll(/(?:application for|interest in|applying for|to apply for) (?:our |the )([^.!?\n]{3,150}?) (?:role|position)\b/gi)].map(v=>norm(v[1]));
  if(!match && explicit.length && !pool.some(t=>t.titles.some(title=>explicit.some(e=>e===title || e.split(' ').filter(w=>w.length>3&&title.split(' ').includes(w)).length>=Math.max(2,Math.min(e.split(' ').length,title.split(' ').length)-1)))))return null;
  if(!match||!signal.receipt&&!signal.stages.length)return {review:true,id:m.id,date:m.date,companies:[...new Set(pool.map(t=>t.company))],reason:match?'Stage needs review':'Posting needs review'};
- return {id:m.id,thread:m.thread,date:m.date,domain:m.domain,key:match.key,...(match.priorContact?{attribution:'prior-contact'}:{}),...(match.roleOnly?{company:match.company,title:match.title}:{}),receipt:signal.receipt,stages:signal.stages};
+ return {id:m.id,thread:m.thread,date:m.date,domain:m.domain,key:match.key,...(match.priorContact?{attribution:'prior-contact'}:{}),...(match.roleOnly?{company:match.company,title:match.title}:{}),receipt:signal.receipt,stages:signal.stages,...(m.receivedAt && m.receivedAt.slice(0,10)===m.date ? {receivedAt:m.receivedAt} : {})};
 }
 export function mailProjection(evidence, native, history) {
  const tracked=targets(native,history), rows=[],events=[], mailKeys=new Set();
@@ -139,7 +145,22 @@ export function mailProjection(evidence, native, history) {
   mailKeys.add(t.key);
   const row={id:'mail:'+t.key,company:t.company,title:t.title,url:t.url,status:'submitted',source:'employer email',submittedAt:m.date,
    caseStudyUse:'unknown',receipt:{confirmed:true,posting:t.url,text:'Gmail '+m.id,verifiedAt:m.date}};
-  if(!confirmed.has(t.key))confirmed.set(t.key,row);
+  if(!confirmed.has(t.key)){
+   // Preserve verified form readback or the sent email when the receipt arrives later.
+   // A second attempt makes the materials ambiguous, even when both target the same posting.
+   const attempts=native.filter(a=>a.status==='submission_unknown' && samePosting(a.url,t.url));
+   if(attempts.length===1){
+    const a=attempts[0], dispatch=Date.parse(a.finalActionAt);
+    const received=Date.parse(m.receivedAt || m.date);
+    if(Number.isFinite(dispatch) && dispatch<=received && ['included','not-included'].includes(a.caseStudyUse)){
+     Object.assign(row,{caseStudyUse:a.caseStudyUse,caseStudy:a.caseStudy});
+     if(a.sentCases?.length)row.sentCases=a.sentCases;
+     if(a.sentGmailId)row.sentGmailId=a.sentGmailId;
+     if(a.homepageField)row.homepageField=true;
+    }
+   }
+   confirmed.set(t.key,row);
+  }
   rows.push(row);
  }
  for(const m of evidence?.matches||[]){
@@ -182,8 +203,14 @@ export async function mailReport(store,native,history){
  const checks=new Map((evidence.uncertainChecks||[]).map(c=>[key(c.url),c]));
  const unresolved=targets(native,history).filter(t=>!confirmed.has(t.key)).map(({company,title,url,key})=>{
   const check=checks.get(key);
-  return {company,title,url,...(check?{checkedOn:check.date,reason:check.reason}:{})};
+  const external=native.find(a=>a.source==='external application record' && samePosting(a.url,url));
+  return {company,title,url,...(check?{checkedOn:check.date,reason:check.reason}:{}),
+   ...(external?{submissionEvidence:external.evidenceLabel,sentGmailId:external.sentGmailId,sentCases:external.sentCases,
+     homepageField:external.homepageField===true,sourceUrl:external.sourceUrl}:{})};
+
  });
+ const reviewedOpen=new Set((evidence.reviewed||[]).filter(d=>d.scope==='unresolved').map(d=>d.id));
+ const queue=evidence.review||[];
  return {ledger:reportingLedger([...native,...rows],history),events:[...await store.read('application-outcomes.json',[]),...events],
-  mail:{mailbox:config.mailbox,roleOnly,lastReviewed:evidence.lastReviewed||null,lastSuccess:evidence.lastSuccess||null,lastAttempt:evidence.lastAttempt||null,error:evidence.error||null,unresolved,reviewed:(evidence.reviewed||[]).map(({id,scope,company,title,url,date,reason,receipt,stages})=>({id,scope,company,title,url,date,reason,receipt,stages})),review:[...(evidence.review||[]),...pending]}};
+  mail:{mailbox:config.mailbox,roleOnly,lastReviewed:evidence.lastReviewed||null,lastSuccess:evidence.lastSuccess||null,lastAttempt:evidence.lastAttempt||null,error:evidence.error||null,unresolved,reviewed:(evidence.reviewed||[]).map(({id,scope,company,title,url,date,reason,receipt,stages})=>({id,scope,company,title,url,date,reason,receipt,stages})),review:[...queue.filter(m=>!reviewedOpen.has(m.id)),...pending],awaitingEvidence:queue.filter(m=>reviewedOpen.has(m.id))}};
 }

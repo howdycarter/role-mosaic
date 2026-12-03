@@ -99,8 +99,9 @@ test('reviewed receipts, role evidence and unresolved reasons survive an inbox b
   await receiveBatch(store,messages,{});
   const report=await mailReport(store,[],[]);
   assert.equal(report.mail.reviewed.length,3);
-  assert.equal(report.mail.review.length,1);
-  assert.equal(report.mail.review[0].reason,ambiguous.reason);
+  assert.equal(report.mail.review.length,0);
+  assert.equal(report.mail.awaitingEvidence.length,1);
+  assert.equal(report.mail.awaitingEvidence[0].reason,ambiguous.reason);
   assert.equal(report.mail.roleOnly[0].timeline[0].stage,'rejected');
   assert.equal(summarizeOutcomes(report.ledger,report.events).confirmed,1);
   assert.deepEqual(await store.read('application-ledger.json',[]),[]);
@@ -122,4 +123,33 @@ test('an uncertain posting keeps its checked reason until a receipt confirms it'
   assert.deepEqual((await mailReport(store,[a],[])).mail.unresolved,[]);
   await assert.rejects(applyMailReview(store,{uncertainChecks:[check]}),/outside the uncertain list/);
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('a later employer receipt preserves sent materials for one verified dispatch',async()=>{
+ const sentCases=[{title:'Case A',url:'https://example.test/a'},{title:'Case B',url:'https://example.test/b'}];
+ const sent={...a,source:'external application record',finalActionAt:'2026-04-04T13:00:00Z',sentGmailId:'abcdef0000001',caseStudyUse:'included',sentCases};
+ const receipt={id:m.id,key:postingKey(a.url),date:'2026-04-04',receivedAt:'2026-04-04T13:01:00Z',receipt:true,stages:[]};
+ const store={read:async(name,fallback)=>({
+   'application-material-records.json':{external:[sent]},
+   'application-email.json':{matches:[receipt]}
+ }[name]??fallback)};
+ const report=await mailReport(store,[],[]);
+ const summary=summarizeOutcomes(report.ledger,report.events);
+ assert.equal(summary.confirmed,1);
+ assert.deepEqual(summary.applications[0].sentCases,sentCases);
+ assert.equal(summary.byCaseStudy[0].label,'Case A + Case B');
+ assert.equal(summary.byCaseStudy[0].applications,1);
+ const ambiguous=await mailReport(store,[{...sent,id:'another-attempt'}],[]);
+ assert.equal(summarizeOutcomes(ambiguous.ledger,[]).applications[0].caseStudyUse,'unknown');
+ receipt.receivedAt='2026-04-04T12:59:59Z';
+ const early=await mailReport(store,[],[]);
+ assert.equal(summarizeOutcomes(early.ledger,[]).applications[0].caseStudyUse,'unknown');
+});
+test('a historical website field supplies homepage evidence without assigning a case',async()=>{
+ const archived={...a,id:'archive:one',resumeSha256:'matching-hash',status:'submitted',submittedAt:m.date,receipt:{confirmed:true,text:'Receipt',posting:a.url}};
+ const historical={one:{url:a.url,resumeSha256:'matching-hash',homepageField:true,resumeHomepage:true}};
+ const store={read:async(name,fallback)=>({'application-mail-archive.json':[archived],'application-material-records.json':{historical}}[name]??fallback)};
+ const lookup=async()=>summarizeOutcomes((await mailReport(store,[],[])).ledger,[]).applications[0];
+ assert.equal((await lookup()).homepageField,true);assert.equal((await lookup()).caseStudyUse,'unknown');
+ historical.one.resumeSha256='different-hash';assert.equal((await lookup()).homepageField,undefined);
 });

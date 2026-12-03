@@ -119,19 +119,25 @@ export function summarizeOutcomes(ledger, events, { now = new Date(), resumeSha2
   }
   const applications=Array.from(postings,([key,receipt])=>{
     const attempts=ledger.filter(a=>confirmedAttempts.get(a.id)===key);
-    const includedLinks=new Set(attempts.filter(a=>a.caseStudyUse==='included' && a.caseStudy).map(a=>a.caseStudy.url));
+    const includedSets=attempts.filter(a=>a.caseStudyUse==='included').map(a=>a.sentCases?.length?a.sentCases:a.caseStudy?[a.caseStudy]:[]).filter(group=>group.length);
+    const includedLinks=new Set(includedSets.map(group=>group.map(c=>c.url).sort().join(' ')));
     const mixed=includedLinks.size>1 || includedLinks.size>0 && attempts.some(a=>a.caseStudyUse==='not-included');
     const primary=attempts.find(a=>a.caseStudyUse==='included') || attempts.find(a=>a.source!=='imported receipt' && a.source!=='employer email') || attempts.find(a=>a.source==='imported receipt') || attempts[0];
     const timeline=(byPosting.get(key)||[]).map(({stage,date,attribution,reference})=>({stage,date,attribution,...(/^Gmail [a-f0-9]{6,32}$/i.test(reference||'')?{gmailId:reference.slice(6)}:{})}))
       .sort((a,b)=>a.date.localeCompare(b.date)||stages.indexOf(a.stage)-stages.indexOf(b.stage));
-    return {emailConfirmed:primary.source==='employer email',...(primary.source==='employer email'?{gmailId:primary.receipt.text.slice(6)}:{}),id:primary.id,company:primary.company,title:primary.title,url:primary.url,date:utcDay(new Date(receipt.time)),caseStudy:mixed?null:primary.caseStudy||null,
+    const mailReceipt=attempts.find(a=>a.source==='employer email' && /^Gmail [a-f0-9]{6,32}$/i.test(a.receipt?.text||''));
+    return {emailConfirmed:!!mailReceipt,...(mailReceipt?{gmailId:mailReceipt.receipt.text.slice(6)}:{}),
+      ...(includedSets[0]?.length>1 && !mixed?{sentCases:includedSets[0]}:{}),
+      ...(attempts.some(a=>a.homepageField)?{homepageField:true}:{}),...(attempts.some(a=>a.resumeHomepage)?{resumeHomepage:true}:{}),id:primary.id,company:primary.company,title:primary.title,url:primary.url,date:utcDay(new Date(receipt.time)),caseStudy:mixed?null:primary.caseStudy||null,
       caseStudyUse:mixed?'mixed':primary.caseStudyUse||'unknown',timeline};
   }).sort((a,b)=>b.date.localeCompare(a.date)||String(a.company).localeCompare(String(b.company)));
   const groups=new Map();
   for(const app of applications){
-    const included=app.caseStudyUse==='included' && app.caseStudy;
-    const key=included?app.caseStudy.url:app.caseStudyUse;
-    const group=groups.get(key)||{label:included?app.caseStudy.title:key==='unknown'?'Case study unknown':key==='mixed'?'Different case studies across submissions':'Case study not included',applications:0,invitations:0,interviews:0,offers:0,hires:0};
+    const included=app.caseStudyUse==='included' && (app.sentCases?.length
+      ? {title:app.sentCases.map(c=>c.title).sort().join(' + '),url:app.sentCases.map(c=>c.url).sort().join(' ')}
+      : app.caseStudy);
+    const key=included?included.url:app.caseStudyUse;
+    const group=groups.get(key)||{label:included?included.title:key==='unknown'?'Case study unknown':key==='mixed'?'Different case studies across submissions':'Case study not included',applications:0,invitations:0,interviews:0,offers:0,hires:0};
     group.applications++;
     const observed=new Set(app.timeline.filter(e=>e.attribution!=='prior-contact').map(e=>e.stage));
     if(observed.has('interview-invite'))group.invitations++;
